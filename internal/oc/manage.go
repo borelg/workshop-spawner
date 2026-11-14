@@ -1,0 +1,161 @@
+package oc
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"workshop-spawner/internal/inventory"
+	"workshop-spawner/internal/wsd"
+)
+
+var versionRe = regexp.MustCompile(`\d+\.\d+\.\d+`)
+
+const opencodeBin = "/var/lib/workshop/sdk/opencode/bin/opencode"
+
+type Manager struct {
+	Client *wsd.Client
+	Store  *Store
+	Npm    *Npm
+
+	mu       sync.Mutex
+	versions map[string]versionEntry
+}
+
+type versionEntry struct {
+	version string
+	err     string
+	at      time.Time
+}
+
+func NewManager(client *wsd.Client, store *Store, npm *Npm) *Manager {
+	return &Manager{Client: client, Store: store, Npm: npm, versions: make(map[string]versionEntry)}
+}
+
+func HasOpencode(sdks []*wsd.Sdk) bool {
+	for _, s := range sdks {
+		if s.Name == "opencode" {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) InstalledVersion(ctx context.Context, projectID, name string) (string, error) {
+	key := projectID + "/" + name
+	m.mu.Lock()
+	if e, ok := m.versions[key]; ok && time.Since(e.at) < 5*time.Minute {
+		m.mu.Unlock()
+		if e.err != "" {
+			return "", errString(e.err)
+		}
+		return e.version, nil
+	}
+	m.mu.Unlock()
+
+	root := 0
+	res, err := m.Client.Exec(ctx, projectID, name, wsd.ExecOptions{
+		Command: []string{opencodeBin, "--version"},
+		UserID:  &root,
+		GroupID: &root,
+		Timeout: 30 * time.Second,
+	})
+	version := ""
+	if res != nil {
+		version = versionRe.FindString(res.Stdout)
+	}
+	e := versionEntry{version: version, at: time.Now()}
+	if err != nil && version == "" {
+		e.err = err.Error()
+	}
+	m.mu.Lock()
+	m.versions[key] = e
+	m.mu.Unlock()
+	if e.err != "" {
+		return "", errString(e.err)
+	}
+	return version, nil
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
+
+func (m *Manager) invalidate(projectID, name string) {
+	m.mu.Lock()
+	delete(m.versions, projectID+"/"+name)
+	m.mu.Unlock()
+}
+
+func (m *Manager) Upgrade(ctx context.Context, projectID, name string) (*wsd.ExecResult, error) {
+	root := 0
+	res, err := m.Client.Exec(ctx, projectID, name, wsd.ExecOptions{
+		Command: []string{opencodeBin, "upgrade"},
+		UserID:  &root,
+		GroupID: &root,
+		Timeout: 10 * time.Minute,
+	})
+	m.invalidate(projectID, name)
+	return res, err
+}
+
+func (m *Manager) Latest(ctx context.Context) string {
+	v, _ := m.Npm.Latest(ctx)
+	return v
+}
+
+func (m *Manager) Annotate(ctx context.Context, projectID, projectPath, name string, sdks []*wsd.Sdk, running bool) *inventory.OCInfo {
+	if !HasOpencode(sdks) {
+		return nil
+	}
+	info := &inventory.OCInfo{CheckedAt: time.Now()}
+	info.Latest = m.Latest(ctx)
+	for _, s := range sdks {
+		if s.Name != "opencode" {
+			continue
+		}
+		for _, mount := range s.Mounts {
+			if mount.Plug.Name == "opencode-config" && mount.HostSource != "" {
+				info.ConfigSource = mount.HostSource
+				info.Centralized = mount.HostSource == m.Store.Dir
+			}
+		}
+	}
+	if running {
+		version, err := m.InstalledVersion(ctx, projectID, name)
+		if err != nil {
+			info.Error = err.Error()
+		}
+		info.Installed = version
+		info.UpToDate = version != "" && info.Latest != "" && version == info.Latest
+	}
+	return info
+}
+
+func (m *Manager) ApplyConfig(ctx context.Context, projectID, name string) (string, error) {
+	if err := m.Store.EnsureDir(); err != nil {
+		return "", err
+	}
+	plug := &wsd.PlugRef{ProjectID: projectID, Workshop: name, Sdk: "opencode", Name: "opencode-config"}
+	return m.Client.Remount(ctx, plug, m.Store.Dir)
+}
+
+func ConfigSource(sdks []*wsd.Sdk) string {
+	for _, s := range sdks {
+		if s.Name != "opencode" {
+			continue
+		}
+		for _, mount := range s.Mounts {
+			if mount.Plug.Name == "opencode-config" {
+				return mount.HostSource
+			}
+		}
+	}
+	return ""
+}
+
+func NormalizeVersion(v string) string {
+	return strings.TrimPrefix(strings.TrimSpace(v), "v")
+}

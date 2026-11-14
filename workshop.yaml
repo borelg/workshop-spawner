@@ -1,0 +1,4 @@
+name: workshop-spawner
+base: ubuntu@24.04
+sdks:
+  - name: opencode

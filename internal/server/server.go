@@ -1,0 +1,203 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"workshop-spawner/internal/config"
+	"workshop-spawner/internal/inventory"
+	"workshop-spawner/internal/oc"
+	"workshop-spawner/internal/wsd"
+)
+
+//go:embed templates static
+var content embed.FS
+
+type Server struct {
+	Cfg    config.Config
+	Client *wsd.Client
+	Agg    *inventory.Aggregator
+	OC     *oc.Manager
+	Jobs   *JobManager
+	csrf   string
+	pages  map[string]*template.Template
+}
+
+func New(cfg config.Config, client *wsd.Client, agg *inventory.Aggregator, ocm *oc.Manager) (*Server, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return nil, err
+	}
+	s := &Server{
+		Cfg:    cfg,
+		Client: client,
+		Agg:    agg,
+		OC:     ocm,
+		Jobs:   NewJobManager(),
+		csrf:   hex.EncodeToString(buf),
+		pages:  make(map[string]*template.Template),
+	}
+	for _, page := range []string{"inventory", "detail", "spawn", "config", "settings"} {
+		tpl, err := template.ParseFS(content, "templates/layout.html", "templates/"+page+".html")
+		if err != nil {
+			return nil, fmt.Errorf("template %s: %w", page, err)
+		}
+		s.pages[page] = tpl
+	}
+	return s, nil
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	staticFS, _ := fs.Sub(content, "static")
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS)))
+
+	mux.HandleFunc("GET /{$}", s.page("inventory"))
+	mux.HandleFunc("GET /w/{pid}/{name}", s.page("detail"))
+	mux.HandleFunc("GET /spawn", s.page("spawn"))
+	mux.HandleFunc("GET /config", s.page("config"))
+	mux.HandleFunc("GET /settings", s.page("settings"))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("ok"))
+	})
+
+	mux.HandleFunc("GET /api/snapshot", s.apiSnapshot)
+	mux.HandleFunc("POST /api/refresh", s.apiRefresh)
+	mux.HandleFunc("GET /api/workshops/{pid}/{name}", s.apiWorkshop)
+	mux.HandleFunc("POST /api/workshops/{pid}/{name}/actions", s.apiAction)
+	mux.HandleFunc("POST /api/workshops/{pid}/{name}/terminal", s.apiTerminal)
+	mux.HandleFunc("GET /api/changes/{id}", s.apiChange)
+	mux.HandleFunc("POST /api/changes/{id}/abort", s.apiAbortChange)
+	mux.HandleFunc("GET /api/sdks/find", s.apiFindSdks)
+	mux.HandleFunc("GET /api/sdks/{name}", s.apiSdkInfo)
+	mux.HandleFunc("POST /api/spawn", s.apiSpawn)
+	mux.HandleFunc("GET /api/jobs/{id}", s.apiJob)
+	mux.HandleFunc("GET /api/opencode/config", s.apiGetOCConfig)
+	mux.HandleFunc("PUT /api/opencode/config", s.apiPutOCConfig)
+	mux.HandleFunc("POST /api/opencode/apply", s.apiApplyOCConfig)
+	mux.HandleFunc("POST /api/opencode/upgrade", s.apiUpgradeOpencode)
+	mux.HandleFunc("GET /api/settings", s.apiGetSettings)
+	mux.HandleFunc("PUT /api/settings", s.apiPutSettings)
+
+	return s.secure(mux)
+}
+
+func (s *Server) secure(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+
+		if s.Cfg.AuthToken != "" && r.URL.Path != "/healthz" {
+			token := r.Header.Get("Authorization")
+			token = strings.TrimPrefix(token, "Bearer ")
+			if token == "" {
+				token = r.URL.Query().Get("token")
+			}
+			if token != s.Cfg.AuthToken {
+				writeError(w, http.StatusUnauthorized, "authentication required")
+				return
+			}
+		}
+
+		if r.Method == "POST" || r.Method == "PUT" || r.Method == "DELETE" {
+			if origin := r.Header.Get("Origin"); origin != "" {
+				if !strings.HasSuffix(origin, "://"+r.Host) {
+					writeError(w, http.StatusForbidden, "cross-origin request rejected")
+					return
+				}
+			}
+			if r.Header.Get("X-CSRF-Token") != s.csrf {
+				writeError(w, http.StatusForbidden, "missing or invalid CSRF token")
+				return
+			}
+		}
+
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) page(name string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{
+			Name: "csrf_token", Value: s.csrf, Path: "/", SameSite: http.SameSiteStrictMode,
+		})
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		data := map[string]any{
+			"Page": name,
+			"PID":  r.PathValue("pid"),
+			"Name": r.PathValue("name"),
+		}
+		if err := s.pages[name].ExecuteTemplate(w, "layout", data); err != nil {
+			log.Printf("template %s: %v", name, err)
+		}
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]any{"ok": false, "error": msg})
+}
+
+func writeOK(w http.ResponseWriter, v map[string]any) {
+	if v == nil {
+		v = map[string]any{}
+	}
+	v["ok"] = true
+	writeJSON(w, http.StatusOK, v)
+}
+
+func decodeBody(r *http.Request, v any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 4<<20))
+	return dec.Decode(v)
+}
+
+func (s *Server) findEntry(pid, name string) (inventory.Entry, bool) {
+	snap := s.Agg.Snapshot()
+	for _, e := range snap.Entries {
+		if e.ProjectID == pid && e.Name == name {
+			return e, true
+		}
+	}
+	return inventory.Entry{}, false
+}
+
+func (s *Server) ListenAndServe(ctx context.Context) error {
+	srv := &http.Server{
+		Addr:              s.Cfg.ListenAddr(),
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+	log.Printf("Workshop Spawner listening on http://%s", srv.Addr)
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		log.Printf("shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	}
+}

@@ -1,0 +1,35 @@
+{{define "content"}}
+<h1>Spawn a workshop</h1>
+<form id="spawn-form">
+  <section class="panel">
+    <h2>1. Project</h2>
+    <label>Project folder (absolute path)
+      <input name="path" id="spawn-path" required placeholder="/home/you/projects/my-app">
+    </label>
+    <label>Workshop name
+      <input name="name" id="spawn-name" required pattern="[a-z0-9][a-z0-9-]*" placeholder="dev">
+    </label>
+    <label>Base
+      <input name="base" id="spawn-base" value="ubuntu@24.04">
+    </label>
+    <label class="check"><input type="checkbox" name="overwrite" id="spawn-overwrite"> Overwrite existing definition</label>
+  </section>
+  <section class="panel">
+    <h2>2. SDKs</h2>
+    <div class="toolbar">
+      <input id="sdk-search" type="search" placeholder="Search the SDK Store (e.g. opencode, go, node)...">
+      <button type="button" id="sdk-add-opencode" class="secondary">+ opencode</button>
+    </div>
+    <div id="sdk-results"></div>
+    <h3>Selected</h3>
+    <div id="sdk-selected"><p class="muted">No SDKs selected yet.</p></div>
+  </section>
+  <section class="panel">
+    <h2>3. opencode options</h2>
+    <label class="check"><input type="checkbox" id="spawn-central" checked> Mount the centralized opencode config</label>
+    <label class="check"><input type="checkbox" id="spawn-latest" checked> Ensure latest opencode after launch</label>
+  </section>
+  <button type="submit" class="primary" id="spawn-submit">Spawn</button>
+</form>
+<div id="job-panel" class="panel hidden"></div>
+{{end}}

@@ -1,0 +1,34 @@
+{{define "content"}}
+<h1>Settings</h1>
+<p class="muted">Values come from <code>snap set workshop-spawner &lt;key&gt;=&lt;value&gt;</code>. Changes require a service restart.</p>
+<form id="settings-form">
+  <section class="panel">
+    <h2>Runtime</h2>
+    <label>Refresh interval (e.g. 5s, 30s)
+      <input name="refresh-interval" id="set-refresh">
+    </label>
+    <label class="check"><input type="checkbox" name="git-enabled" id="set-git"> Git enrichment</label>
+    <label class="check"><input type="checkbox" name="lxd-enabled" id="set-lxd"> LXD statistics and orphan detection</label>
+    <label>Auth token (empty = no authentication)
+      <input name="auth-token" id="set-token" type="password" placeholder="unchanged">
+    </label>
+  </section>
+  <section class="panel">
+    <h2>Paths and user</h2>
+    <label>System user (owns spawned files and central config)
+      <input name="user" id="set-user">
+    </label>
+    <label>Central opencode config directory
+      <input name="opencode-config-dir" id="set-ocdir">
+    </label>
+    <label>Spawn root (allowlist for new project folders)
+      <input name="spawn-root" id="set-spawnroot">
+    </label>
+  </section>
+  <section class="panel">
+    <h2>Read-only</h2>
+    <p class="muted" id="readonly-info"></p>
+  </section>
+  <button type="submit" class="primary">Save</button>
+</form>
+{{end}}

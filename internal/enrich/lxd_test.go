@@ -1,0 +1,117 @@
+package enrich
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestMatchInstance(t *testing.T) {
+	inst := LXDInstance{Name: "workshop-07d334bd-dev", Config: map[string]string{"user.workshop.name": "dev"}}
+	if !MatchInstance(inst, "dev", "07d334bd") {
+		t.Fatal("expected match by lock id")
+	}
+	if !MatchInstance(LXDInstance{Name: "dev"}, "dev", "") {
+		t.Fatal("expected match by exact name")
+	}
+	if !MatchInstance(LXDInstance{Name: "proj-dev"}, "dev", "") {
+		t.Fatal("expected match by suffix")
+	}
+	if !NameMatch(LXDInstance{Name: "dev-ca55507f"}, "dev") {
+		t.Fatal("expected match by prefix (real workshop naming)")
+	}
+	if NameMatch(LXDInstance{Name: "devtools-x"}, "dev") {
+		t.Fatal("prefix match must require hyphen boundary")
+	}
+	if MatchInstance(LXDInstance{Name: "other"}, "dev", "07d334bd") {
+		t.Fatal("unexpected match")
+	}
+}
+
+func TestLooksLikeWorkshop(t *testing.T) {
+	if !LooksLikeWorkshop(LXDInstance{Name: "workshop-abc"}) {
+		t.Fatal("name prefix")
+	}
+	if !LooksLikeWorkshop(LXDInstance{Name: "x", Config: map[string]string{"user.workshop.id": "1"}}) {
+		t.Fatal("config key")
+	}
+	if LooksLikeWorkshop(LXDInstance{Name: "random-container"}) {
+		t.Fatal("unexpected workshop detection")
+	}
+}
+
+func TestLXDProjectParam(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "lxd.socket")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/1.0/instances", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("project") != "workshop" {
+			t.Errorf("expected project=workshop, got %q", r.URL.Query().Get("project"))
+		}
+		if r.URL.Query().Get("recursion") != "1" {
+			t.Errorf("expected recursion=1")
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"type": "sync", "status_code": 200, "metadata": []LXDInstance{},
+		})
+	})
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close(); ln.Close() })
+	lxd := NewLXD(socket, "workshop")
+	if _, err := lxd.Instances(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLXDClient(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "lxd.socket")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/1.0/instances", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"type": "sync", "status_code": 200,
+			"metadata": []LXDInstance{{
+				Name: "workshop-1-dev", Status: "Running",
+				CreatedAt: time.Now().Add(-time.Hour), LastUsedAt: time.Now(),
+			}},
+		})
+	})
+	mux.HandleFunc("/1.0/instances/workshop-1-dev/state", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"type": "sync", "status_code": 200,
+			"metadata": map[string]any{
+				"cpu":    map[string]any{"usage": 2_000_000_000},
+				"memory": map[string]any{"usage": 1024, "total": 4096},
+				"disk":   map[string]any{"root": map[string]any{"usage": 8192}},
+			},
+		})
+	})
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close(); ln.Close() })
+
+	lxd := NewLXD(socket, "")
+	ctx := context.Background()
+	instances, err := lxd.Instances(ctx)
+	if err != nil || len(instances) != 1 {
+		t.Fatalf("instances: %v %v", instances, err)
+	}
+	stats := lxd.Stats(ctx, instances[0])
+	if stats.MemUsage != 1024 || stats.MemTotal != 4096 || stats.DiskUsage != 8192 {
+		t.Fatalf("stats: %+v", stats)
+	}
+	if stats.CPUPercent != 0 {
+		t.Fatalf("first sample should have 0 cpu, got %f", stats.CPUPercent)
+	}
+}

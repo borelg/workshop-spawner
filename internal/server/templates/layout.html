@@ -1,0 +1,25 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workshop Spawner</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body data-page="{{.Page}}" data-pid="{{.PID}}" data-name="{{.Name}}">
+<header>
+  <div class="brand"><span class="brand-mark">WS</span> Workshop Spawner</div>
+  <nav>
+    <a href="/" data-nav="inventory">Inventory</a>
+    <a href="/spawn" data-nav="spawn">Spawn</a>
+    <a href="/config" data-nav="config">opencode Config</a>
+    <a href="/settings" data-nav="settings">Settings</a>
+  </nav>
+</header>
+<main>
+{{template "content" .}}
+</main>
+<div id="toast" class="hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>{{end}}

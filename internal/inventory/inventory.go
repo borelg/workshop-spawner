@@ -1,0 +1,324 @@
+package inventory
+
+import (
+	"context"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"workshop-spawner/internal/enrich"
+	"workshop-spawner/internal/wsd"
+)
+
+type OCInfo struct {
+	Installed    string    `json:"installed,omitempty"`
+	Latest       string    `json:"latest,omitempty"`
+	UpToDate     bool      `json:"upToDate"`
+	ConfigSource string    `json:"configSource,omitempty"`
+	Centralized  bool      `json:"centralized"`
+	CheckedAt    time.Time `json:"checkedAt,omitempty"`
+	Error        string    `json:"error,omitempty"`
+}
+
+type Entry struct {
+	ProjectID      string           `json:"projectId"`
+	ProjectPath    string           `json:"projectPath"`
+	Name           string           `json:"name"`
+	DefinitionPath string           `json:"definitionPath,omitempty"`
+	Base           string           `json:"base,omitempty"`
+	Runtime        string           `json:"runtime,omitempty"`
+	Status         string           `json:"status"`
+	Running        bool             `json:"running"`
+	Hostname       string           `json:"hostname,omitempty"`
+	Notes          []string         `json:"notes,omitempty"`
+	SDKs           []*wsd.Sdk       `json:"sdks,omitempty"`
+	Launched       bool             `json:"launched"`
+	Git            *enrich.GitInfo  `json:"git,omitempty"`
+	Stats          *enrich.LXDStats `json:"stats,omitempty"`
+	LockID         string           `json:"lockId,omitempty"`
+	Orphaned       bool             `json:"orphaned"`
+	OC             *OCInfo          `json:"opencode,omitempty"`
+}
+
+func IsRunningStatus(status string) bool {
+	s := strings.ToLower(status)
+	return s == "ready" || s == "running"
+}
+
+func (e Entry) HasSdk(name string) bool {
+	for _, s := range e.SDKs {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+type Orphan struct {
+	Instance  string    `json:"instance"`
+	Status    string    `json:"status"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+type Snapshot struct {
+	Entries         []Entry   `json:"entries"`
+	Orphans         []Orphan  `json:"orphans"`
+	DaemonVersion   string    `json:"daemonVersion,omitempty"`
+	DaemonError     string    `json:"daemonError,omitempty"`
+	LXDError        string    `json:"lxdError,omitempty"`
+	RefreshInterval float64   `json:"refreshInterval"`
+	TakenAt         time.Time `json:"takenAt"`
+}
+
+type OCAnnotator interface {
+	Annotate(ctx context.Context, projectID, projectPath, name string, sdks []*wsd.Sdk, running bool) *OCInfo
+}
+
+type Aggregator struct {
+	client *wsd.Client
+	git    *enrich.Git
+	lxd    *enrich.LXD
+	oc     OCAnnotator
+
+	gitEnabled bool
+	lxdEnabled bool
+
+	mu       sync.RWMutex
+	interval time.Duration
+	snap     Snapshot
+}
+
+func New(client *wsd.Client, git *enrich.Git, lxd *enrich.LXD, oc OCAnnotator, gitEnabled, lxdEnabled bool) *Aggregator {
+	return &Aggregator{
+		client: client, git: git, lxd: lxd, oc: oc, gitEnabled: gitEnabled, lxdEnabled: lxdEnabled,
+		snap: Snapshot{Entries: []Entry{}, Orphans: []Orphan{}},
+	}
+}
+
+func (a *Aggregator) Snapshot() Snapshot {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.snap
+}
+
+func (a *Aggregator) Run(ctx context.Context, interval time.Duration) {
+	a.mu.Lock()
+	a.interval = interval
+	a.mu.Unlock()
+	a.Refresh(ctx)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.Refresh(ctx)
+		}
+	}
+}
+
+func (a *Aggregator) Refresh(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	snap := Snapshot{TakenAt: time.Now(), Entries: []Entry{}, Orphans: []Orphan{}}
+
+	info, err := a.client.SysInfo(ctx)
+	if err != nil {
+		log.Printf("workshopd unreachable: %v", err)
+		snap.DaemonError = err.Error()
+		a.store(snap)
+		return
+	}
+	snap.DaemonVersion = info.Version
+
+	projects, err := a.client.Projects(ctx)
+	if err != nil {
+		log.Printf("cannot list projects: %v", err)
+		snap.DaemonError = err.Error()
+		a.store(snap)
+		return
+	}
+
+	entries := snap.Entries
+	for _, p := range projects {
+		ws, err := a.client.Workshops(ctx, p.ID)
+		if err != nil {
+			continue
+		}
+		base := len(entries)
+		for _, wi := range ws.Workshops {
+			entries = append(entries, Entry{
+				ProjectID:   p.ID,
+				ProjectPath: p.Path,
+				Name:        wi.Name,
+				Base:        wi.Base,
+				Runtime:     wi.Runtime,
+				Status:      wi.Status,
+				Running:     IsRunningStatus(wi.Status),
+				Hostname:    wi.Hostname,
+				Notes:       wi.Notes,
+				SDKs:        wi.Sdks,
+				Launched:    true,
+			})
+		}
+		for _, f := range ws.Files {
+			found := false
+			for i := base; i < len(entries); i++ {
+				if entries[i].Name == f.Name {
+					entries[i].DefinitionPath = f.Path
+					found = true
+					break
+				}
+			}
+			if !found {
+				entries = append(entries, Entry{
+					ProjectID:      p.ID,
+					ProjectPath:    p.Path,
+					Name:           f.Name,
+					DefinitionPath: f.Path,
+					Status:         "Not launched",
+				})
+			}
+		}
+	}
+
+	lockIDs := make(map[string]string)
+	for i := range entries {
+		e := &entries[i]
+		if _, ok := lockIDs[e.ProjectPath]; !ok {
+			data, err := os.ReadFile(filepath.Join(e.ProjectPath, ".workshop.lock"))
+			if err == nil {
+				lockIDs[e.ProjectPath] = strings.TrimSpace(string(data))
+			} else {
+				lockIDs[e.ProjectPath] = ""
+			}
+		}
+		e.LockID = lockIDs[e.ProjectPath]
+		if e.DefinitionPath == "" {
+			candidate := filepath.Join(e.ProjectPath, "workshop.yaml")
+			if _, err := os.Stat(candidate); err == nil {
+				e.DefinitionPath = candidate
+			}
+		}
+	}
+
+	var instances []enrich.LXDInstance
+	if a.lxdEnabled && a.lxd != nil {
+		instances, err = a.lxd.Instances(ctx)
+		if err != nil {
+			snap.LXDError = err.Error()
+		}
+	}
+
+	matched := make(map[string]bool)
+	if len(instances) > 0 {
+		for i := range entries {
+			e := &entries[i]
+			if e.LockID == "" {
+				continue
+			}
+			want := e.Name + "-" + e.LockID
+			for _, inst := range instances {
+				if matched[inst.Name] || inst.Name != want {
+					continue
+				}
+				stats := a.lxd.Stats(ctx, inst)
+				e.Stats = &stats
+				matched[inst.Name] = true
+				break
+			}
+		}
+		for i := range entries {
+			e := &entries[i]
+			if e.Stats != nil {
+				continue
+			}
+			for _, inst := range instances {
+				if matched[inst.Name] || !enrich.NameMatch(inst, e.Name) {
+					continue
+				}
+				stats := a.lxd.Stats(ctx, inst)
+				e.Stats = &stats
+				matched[inst.Name] = true
+				break
+			}
+		}
+		for i := range entries {
+			e := &entries[i]
+			if e.Stats != nil || e.LockID == "" {
+				continue
+			}
+			var candidates []enrich.LXDInstance
+			for _, inst := range instances {
+				if !matched[inst.Name] && enrich.LockMatch(inst, e.LockID) {
+					candidates = append(candidates, inst)
+				}
+			}
+			if len(candidates) == 1 {
+				stats := a.lxd.Stats(ctx, candidates[0])
+				e.Stats = &stats
+				matched[candidates[0].Name] = true
+			}
+		}
+	}
+
+	var wg sync.WaitGroup
+	for i := range entries {
+		e := &entries[i]
+		if a.gitEnabled && a.git != nil {
+			wg.Add(1)
+			go func(e *Entry) {
+				defer wg.Done()
+				g := a.git.Info(ctx, e.ProjectPath)
+				e.Git = &g
+			}(e)
+		}
+		if a.oc != nil && e.Launched {
+			wg.Add(1)
+			go func(e *Entry) {
+				defer wg.Done()
+				e.OC = a.oc.Annotate(ctx, e.ProjectID, e.ProjectPath, e.Name, e.SDKs, e.Running)
+			}(e)
+		}
+	}
+	wg.Wait()
+
+	for _, inst := range instances {
+		if matched[inst.Name] || !enrich.LooksLikeWorkshop(inst) {
+			continue
+		}
+		snap.Orphans = append(snap.Orphans, Orphan{Instance: inst.Name, Status: inst.Status, CreatedAt: inst.CreatedAt})
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		ti, tj := lastUsed(entries[i]), lastUsed(entries[j])
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		if entries[i].ProjectPath != entries[j].ProjectPath {
+			return entries[i].ProjectPath < entries[j].ProjectPath
+		}
+		return entries[i].Name < entries[j].Name
+	})
+	snap.Entries = entries
+	a.store(snap)
+}
+
+func lastUsed(e Entry) time.Time {
+	if e.Stats != nil && !e.Stats.LastUsedAt.IsZero() {
+		return e.Stats.LastUsedAt
+	}
+	return time.Time{}
+}
+
+func (a *Aggregator) store(snap Snapshot) {
+	a.mu.Lock()
+	snap.RefreshInterval = a.interval.Seconds()
+	a.snap = snap
+	a.mu.Unlock()
+}

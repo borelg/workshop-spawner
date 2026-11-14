@@ -1,0 +1,39 @@
+{{define "content"}}
+<div class="toolbar">
+  <input id="search" type="search" placeholder="Search name or folder...">
+  <select id="status-filter">
+    <option value="">All statuses</option>
+    <option value="Ready">Ready</option>
+    <option value="Stopped">Stopped</option>
+    <option value="Not launched">Not launched</option>
+  </select>
+  <span class="spacer"></span>
+  <button id="btn-apply-all" class="secondary">Apply config to all</button>
+  <button id="btn-upgrade-all" class="secondary">Update all opencode</button>
+  <a class="button primary" href="/spawn">Spawn workshop</a>
+</div>
+<div id="daemon-error" class="banner error hidden"></div>
+<div id="lxd-error" class="banner warn hidden"></div>
+<div class="meta">
+  <span id="meta-info" class="muted"></span>
+  <button id="refresh-now" class="link">Refresh now</button>
+</div>
+<div class="table-wrap">
+<table id="workshops">
+  <thead>
+    <tr>
+      <th>Workshop</th><th>Project folder</th><th>Status</th><th>SDKs</th>
+      <th>opencode</th><th>Git</th><th>Resources</th><th>Last used</th>
+    </tr>
+  </thead>
+  <tbody></tbody>
+</table>
+</div>
+<div id="empty" class="empty hidden">No workshops found. Create one with the Spawn wizard.</div>
+<section id="orphans-section" class="hidden">
+  <h2>Orphaned instances</h2>
+  <p class="muted">LXD instances that look like workshops but have no registered project folder.</p>
+  <ul id="orphans"></ul>
+</section>
+<div id="job-panel" class="panel hidden"></div>
+{{end}}

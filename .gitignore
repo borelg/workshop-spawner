@@ -1,0 +1,15 @@
+.workshop.lock
+
+# build artifacts
+*.snap
+/workshop-spawner
+parts/
+stage/
+prime/
+
+# snapcraft
+.snapcraft/
+
+# editor / OS noise
+*.swp
+.DS_Store

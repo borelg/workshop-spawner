@@ -1,0 +1,446 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"time"
+
+	"workshop-spawner/internal/config"
+	"workshop-spawner/internal/oc"
+	"workshop-spawner/internal/spawn"
+	"workshop-spawner/internal/terminal"
+)
+
+func (s *Server) apiSnapshot(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.Agg.Snapshot())
+}
+
+func (s *Server) apiRefresh(w http.ResponseWriter, r *http.Request) {
+	s.Agg.Refresh(r.Context())
+	writeJSON(w, http.StatusOK, s.Agg.Snapshot())
+}
+
+func (s *Server) apiWorkshop(w http.ResponseWriter, r *http.Request) {
+	pid, name := r.PathValue("pid"), r.PathValue("name")
+	entry, ok := s.findEntry(pid, name)
+	if !ok {
+		writeError(w, http.StatusNotFound, "workshop not found in inventory")
+		return
+	}
+	resp := map[string]any{"entry": entry}
+	if entry.Launched {
+		if actions, err := s.Client.WorkshopActions(r.Context(), pid, name); err == nil {
+			resp["actions"] = actions
+		}
+	}
+	if entry.DefinitionPath != "" {
+		if data, err := os.ReadFile(entry.DefinitionPath); err == nil {
+			resp["definition"] = string(data)
+		}
+	}
+	writeOK(w, resp)
+}
+
+func (s *Server) apiTerminal(w http.ResponseWriter, r *http.Request) {
+	pid, name := r.PathValue("pid"), r.PathValue("name")
+	entry, ok := s.findEntry(pid, name)
+	if !ok {
+		writeError(w, http.StatusNotFound, "workshop not found in inventory")
+		return
+	}
+	if err := terminal.Launch(s.Cfg.UID, s.Cfg.GID, s.Cfg.Groups, entry.ProjectPath); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeOK(w, nil)
+}
+
+var allowedActions = map[string]bool{
+	"start": true, "stop": true, "launch": true, "refresh": true, "restore": true, "remove": true,
+}
+
+func (s *Server) apiAction(w http.ResponseWriter, r *http.Request) {
+	pid, name := r.PathValue("pid"), r.PathValue("name")
+	var body struct {
+		Action  string `json:"action"`
+		Confirm string `json:"confirm"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if !allowedActions[body.Action] {
+		writeError(w, http.StatusBadRequest, "unknown action")
+		return
+	}
+	if body.Action == "remove" && body.Confirm != name {
+		writeError(w, http.StatusBadRequest, "remove requires confirmation with the workshop name")
+		return
+	}
+	if _, ok := s.findEntry(pid, name); !ok {
+		writeError(w, http.StatusNotFound, "workshop not found in inventory")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	names := []string{name}
+	var changeID string
+	var err error
+	switch body.Action {
+	case "start":
+		changeID, err = s.Client.Start(ctx, pid, names)
+	case "stop":
+		changeID, err = s.Client.Stop(ctx, pid, names)
+	case "launch":
+		changeID, err = s.Client.Launch(ctx, pid, names)
+	case "refresh":
+		changeID, err = s.Client.Refresh(ctx, pid, names)
+	case "restore":
+		changeID, err = s.Client.Restore(ctx, pid, names)
+	case "remove":
+		changeID, err = s.Client.Remove(ctx, pid, names)
+	}
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"changeId": changeID})
+}
+
+func (s *Server) apiChange(w http.ResponseWriter, r *http.Request) {
+	chg, err := s.Client.Change(r.Context(), r.PathValue("id"), true)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"change": chg})
+}
+
+func (s *Server) apiAbortChange(w http.ResponseWriter, r *http.Request) {
+	chg, err := s.Client.AbortChange(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"change": chg})
+}
+
+func (s *Server) apiFindSdks(w http.ResponseWriter, r *http.Request) {
+	sdks, err := s.Client.FindSdks(r.Context(), r.URL.Query().Get("q"))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"sdks": sdks})
+}
+
+func (s *Server) apiSdkInfo(w http.ResponseWriter, r *http.Request) {
+	info, err := s.Client.SdkInfo(r.Context(), r.PathValue("name"))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"sdk": info})
+}
+
+func (s *Server) apiSpawn(w http.ResponseWriter, r *http.Request) {
+	var req spawn.Request
+	if err := decodeBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := spawn.Validate(s.Cfg, req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	job := s.Jobs.New("spawn", []string{"prepare", "register", "launch", "config", "opencode"})
+	go s.runSpawnJob(job.ID, req)
+	writeOK(w, map[string]any{"jobId": job.ID})
+}
+
+func (s *Server) runSpawnJob(jobID string, req spawn.Request) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	fail := func(step string, err error) {
+		s.Jobs.Step(jobID, step, "error", err.Error())
+		s.Jobs.Finish(jobID, err)
+	}
+
+	s.Jobs.Step(jobID, "prepare", "running", "")
+	defPath, err := spawn.Prepare(s.Cfg, req)
+	if err != nil {
+		fail("prepare", err)
+		return
+	}
+	s.Jobs.Step(jobID, "prepare", "done", defPath)
+
+	s.Jobs.Step(jobID, "register", "running", "")
+	project, err := s.Client.EnsureProject(ctx, req.Path)
+	if err != nil {
+		fail("register", err)
+		return
+	}
+	s.Jobs.Step(jobID, "register", "done", project.ID)
+
+	s.Jobs.Step(jobID, "launch", "running", "")
+	changeID, err := s.Client.Launch(ctx, project.ID, []string{req.Name})
+	if err != nil {
+		fail("launch", err)
+		return
+	}
+	s.Jobs.SetResult(jobID, map[string]any{"changeId": changeID, "projectId": project.ID, "name": req.Name})
+	chg, err := s.Client.WaitChange(ctx, changeID, 0)
+	if err != nil {
+		fail("launch", err)
+		return
+	}
+	if chg.Err != "" {
+		fail("launch", fmt.Errorf("launch failed: %s", chg.Err))
+		return
+	}
+	s.Jobs.Step(jobID, "launch", "done", "")
+
+	hasOC := false
+	for _, sdk := range req.SDKs {
+		if sdk.Name == "opencode" {
+			hasOC = true
+		}
+	}
+
+	if req.CentralConfig && hasOC {
+		s.Jobs.Step(jobID, "config", "running", "")
+		changeID, err := s.OC.ApplyConfig(ctx, project.ID, req.Name)
+		if err != nil {
+			fail("config", err)
+			return
+		}
+		if _, err := s.Client.WaitChange(ctx, changeID, 0); err != nil {
+			fail("config", err)
+			return
+		}
+		s.Jobs.Step(jobID, "config", "done", s.OC.Store.Dir)
+	} else {
+		s.Jobs.Step(jobID, "config", "skipped", "")
+	}
+
+	if req.LatestOpencode && hasOC {
+		s.Jobs.Step(jobID, "opencode", "running", "")
+		res, err := s.OC.Upgrade(ctx, project.ID, req.Name)
+		if err != nil {
+			detail := err.Error()
+			if res != nil && res.Stderr != "" {
+				detail = res.Stderr
+			}
+			fail("opencode", fmt.Errorf("opencode upgrade: %s", detail))
+			return
+		}
+		s.Jobs.Step(jobID, "opencode", "done", "upgraded to latest")
+	} else {
+		s.Jobs.Step(jobID, "opencode", "skipped", "")
+	}
+
+	s.Jobs.Finish(jobID, nil)
+}
+
+func (s *Server) apiJob(w http.ResponseWriter, r *http.Request) {
+	job, ok := s.Jobs.Get(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "job not found")
+		return
+	}
+	writeOK(w, map[string]any{"job": job})
+}
+
+const starterConfig = `{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {}
+}
+`
+
+func (s *Server) apiGetOCConfig(w http.ResponseWriter, r *http.Request) {
+	resp := map[string]any{
+		"path":   s.OC.Store.Path(),
+		"exists": s.OC.Store.Exists(),
+		"latest": s.OC.Latest(r.Context()),
+	}
+	raw, err := s.OC.Store.Load()
+	if err != nil {
+		resp["config"] = starterConfig
+	} else {
+		masked, err := oc.Mask(raw)
+		if err != nil {
+			resp["config"] = string(raw)
+			resp["warning"] = "config is not valid JSON; showing raw content"
+		} else {
+			resp["config"] = string(masked)
+		}
+	}
+	writeOK(w, resp)
+}
+
+func (s *Server) apiPutOCConfig(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Config string `json:"config"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	old, _ := s.OC.Store.Load()
+	raw, err := oc.RestoreSentinels([]byte(body.Config), old)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.OC.Store.Save(raw); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"path": s.OC.Store.Path()})
+}
+
+func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectID string `json:"projectId"`
+		Name      string `json:"name"`
+		All       bool   `json:"all"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	type result struct {
+		ProjectID string `json:"projectId"`
+		Name      string `json:"name"`
+		ChangeID  string `json:"changeId,omitempty"`
+		Error     string `json:"error,omitempty"`
+	}
+	results := []result{}
+	apply := func(pid, name string) {
+		res := result{ProjectID: pid, Name: name}
+		changeID, err := s.OC.ApplyConfig(r.Context(), pid, name)
+		if err != nil {
+			res.Error = err.Error()
+		} else {
+			res.ChangeID = changeID
+		}
+		results = append(results, res)
+	}
+	if body.All {
+		for _, e := range s.Agg.Snapshot().Entries {
+			if e.Launched && e.HasSdk("opencode") {
+				apply(e.ProjectID, e.Name)
+			}
+		}
+	} else {
+		if body.ProjectID == "" || body.Name == "" {
+			writeError(w, http.StatusBadRequest, "projectId and name required (or all=true)")
+			return
+		}
+		apply(body.ProjectID, body.Name)
+	}
+	writeOK(w, map[string]any{"results": results})
+}
+
+func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectID string `json:"projectId"`
+		Name      string `json:"name"`
+		All       bool   `json:"all"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	type target struct{ pid, name string }
+	var targets []target
+	if body.All {
+		for _, e := range s.Agg.Snapshot().Entries {
+			if e.Launched && e.HasSdk("opencode") && e.Running {
+				targets = append(targets, target{e.ProjectID, e.Name})
+			}
+		}
+	} else {
+		if body.ProjectID == "" || body.Name == "" {
+			writeError(w, http.StatusBadRequest, "projectId and name required (or all=true)")
+			return
+		}
+		targets = append(targets, target{body.ProjectID, body.Name})
+	}
+	if len(targets) == 0 {
+		writeError(w, http.StatusBadRequest, "no running workshops with the opencode SDK found")
+		return
+	}
+	steps := make([]string, len(targets))
+	for i, t := range targets {
+		steps[i] = t.name
+	}
+	job := s.Jobs.New("upgrade-opencode", steps)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(targets))*12*time.Minute)
+		defer cancel()
+		var firstErr error
+		for _, t := range targets {
+			s.Jobs.Step(job.ID, t.name, "running", "")
+			res, err := s.OC.Upgrade(ctx, t.pid, t.name)
+			if err != nil {
+				detail := err.Error()
+				if res != nil && res.Stderr != "" {
+					detail = res.Stderr
+				}
+				s.Jobs.Step(job.ID, t.name, "error", detail)
+				if firstErr == nil {
+					firstErr = fmt.Errorf("%s: %s", t.name, detail)
+				}
+				continue
+			}
+			version, _ := s.OC.InstalledVersion(ctx, t.pid, t.name)
+			s.Jobs.Step(job.ID, t.name, "done", version)
+		}
+		s.Jobs.Finish(job.ID, firstErr)
+	}()
+	writeOK(w, map[string]any{"jobId": job.ID})
+}
+
+func (s *Server) apiGetSettings(w http.ResponseWriter, r *http.Request) {
+	tokenSet := s.Cfg.AuthToken != ""
+	writeOK(w, map[string]any{"settings": map[string]any{
+		"port":              s.Cfg.Port,
+		"workshopSocket":    s.Cfg.WorkshopSocket,
+		"lxdSocket":         s.Cfg.LXDSocket,
+		"refreshInterval":   s.Cfg.RefreshInterval.String(),
+		"user":              s.Cfg.User,
+		"opencodeConfigDir": s.Cfg.OpencodeConfigDir,
+		"spawnRoot":         s.Cfg.SpawnRoot,
+		"gitEnabled":        s.Cfg.GitEnabled,
+		"lxdEnabled":        s.Cfg.LXDEnabled,
+		"authTokenSet":      tokenSet,
+		"inSnap":            os.Getenv("SNAP_INSTANCE_NAME") != "",
+	}})
+}
+
+func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
+	var body map[string]string
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	allowed := map[string]bool{
+		"refresh-interval": true, "git-enabled": true, "lxd-enabled": true,
+		"auth-token": true, "opencode-config-dir": true, "spawn-root": true, "user": true,
+	}
+	for key, value := range body {
+		if !allowed[key] {
+			writeError(w, http.StatusBadRequest, "setting not editable here: "+key)
+			return
+		}
+		if err := config.Set(key, value); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	writeOK(w, map[string]any{"restartRequired": true})
+}

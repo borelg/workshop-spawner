@@ -1,0 +1,41 @@
+name: workshop-spawner
+base: core24
+version: '0.1.0'
+summary: Web dashboard to inventory, spawn and control Workshop environments
+description: |
+  Workshop Spawner gives you a single localhost web UI for every Canonical
+  Workshop environment on your machine: which project folder each workshop
+  belongs to, its status, SDKs, git state, resource usage and more.
+
+  It can spawn new workshops from a wizard (folder, base, SDKs from the SDK
+  Store), control existing ones (start/stop/launch/refresh/restore/remove),
+  manage a centralized opencode configuration mounted into all workshops,
+  and keep opencode up to date with the latest npm release.
+
+  After installing, open http://127.0.0.1:8484 and set your user:
+      sudo snap set workshop-spawner user=<your-username>
+      sudo snap restart workshop-spawner
+license: GPL-3.0
+grade: devel
+confinement: classic
+
+apps:
+  workshop-spawner:
+    command: bin/workshop-spawner
+    daemon: simple
+    restart-condition: on-failure
+    environment:
+      PATH: $SNAP/bin:$PATH
+
+parts:
+  workshop-spawner:
+    plugin: go
+    source: .
+    build-snaps:
+      - go/1.27/stable
+    build-environment:
+      - CGO_ENABLED: "0"
+    override-build: |
+      go build -trimpath \
+        -ldflags "-s -w -X main.version=$SNAPCRAFT_PROJECT_VERSION" \
+        -o "$SNAPCRAFT_PART_INSTALL/bin/workshop-spawner" .
