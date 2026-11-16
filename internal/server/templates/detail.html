@@ -9,6 +9,17 @@
   <section id="oc-section" class="panel"></section>
 </div>
 <section id="sdks-section"></section>
+<section id="devices-section" class="panel">
+  <h2>Devices — USB / serial passthrough</h2>
+  <p class="muted">
+    Hotplug devices are boot-safe: the workshop starts even when they are unplugged, and they
+    appear inside automatically when connected. Plain char devices without major/minor block
+    boot when absent — use <strong>Make boot-safe</strong> to fix them.
+  </p>
+  <div id="devices-list"></div>
+  <h3>Host serial devices</h3>
+  <div id="serials-list"></div>
+</section>
 <section id="definition-section" class="panel hidden">
   <h2>Definition</h2>
   <pre id="definition-content"></pre>

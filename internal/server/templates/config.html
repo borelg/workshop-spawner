@@ -2,8 +2,10 @@
 <h1>Centralized opencode config</h1>
 <p class="muted">
   Stored at <code id="config-path"></code> and mounted into workshops as the
-  <code>opencode-config</code> plug. Edits apply instantly to every workshop that mounts it.
+  <code>opencode-config</code> plug (their <code>~/.config/opencode</code>).
+  Edits apply instantly to every workshop that already mounts it.
   API keys are masked here; leave <code>********</code> to keep the stored value.
+  Applying the mount to a workshop briefly stops and restarts it.
 </p>
 <p id="config-meta" class="muted"></p>
 <div id="config-error" class="banner error hidden"></div>
@@ -14,5 +16,6 @@
   <span class="spacer"></span>
   <button id="config-apply-all" class="secondary">Apply to all workshops</button>
 </div>
+<div id="job-panel" class="panel hidden"></div>
 <div id="apply-results"></div>
 {{end}}

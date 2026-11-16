@@ -2,6 +2,7 @@ package oc
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -134,12 +135,58 @@ func (m *Manager) Annotate(ctx context.Context, projectID, projectPath, name str
 	return info
 }
 
-func (m *Manager) ApplyConfig(ctx context.Context, projectID, name string) (string, error) {
+func (m *Manager) waitChange(ctx context.Context, changeID, what string) error {
+	chg, err := m.Client.WaitChange(ctx, changeID, 0)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	if chg.Err != "" {
+		return fmt.Errorf("%s: %s", what, chg.Err)
+	}
+	return nil
+}
+
+func (m *Manager) ApplyConfig(ctx context.Context, projectID, name string, running bool) error {
 	if err := m.Store.EnsureDir(); err != nil {
-		return "", err
+		return fmt.Errorf("central config dir: %w", err)
+	}
+	if running {
+		changeID, err := m.Client.Stop(ctx, projectID, []string{name})
+		if err != nil {
+			return fmt.Errorf("stop: %w", err)
+		}
+		if err := m.waitChange(ctx, changeID, "stop"); err != nil {
+			return err
+		}
 	}
 	plug := &wsd.PlugRef{ProjectID: projectID, Workshop: name, Sdk: "opencode", Name: "opencode-config"}
-	return m.Client.Remount(ctx, plug, m.Store.Dir)
+	changeID, err := m.Client.Remount(ctx, plug, m.Store.Dir)
+	if err != nil {
+		return fmt.Errorf("remount: %w", err)
+	}
+	if err := m.waitChange(ctx, changeID, "remount"); err != nil {
+		return err
+	}
+	if running {
+		changeID, err := m.Client.Start(ctx, projectID, []string{name})
+		if err != nil {
+			return fmt.Errorf("start: %w", err)
+		}
+		if err := m.waitChange(ctx, changeID, "start"); err != nil {
+			return err
+		}
+		root := 0
+		res, err := m.Client.Exec(ctx, projectID, name, wsd.ExecOptions{
+			Command: []string{"sh", "-c", "test -s /home/workshop/.config/opencode/opencode.json"},
+			UserID:  &root,
+			GroupID: &root,
+			Timeout: 30 * time.Second,
+		})
+		if err != nil || (res != nil && res.ExitCode != 0) {
+			return fmt.Errorf("remount completed but opencode.json is not visible inside the workshop (check the job error and the workshop's mounts)")
+		}
+	}
+	return nil
 }
 
 func ConfigSource(sdks []*wsd.Sdk) string {

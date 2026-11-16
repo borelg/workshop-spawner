@@ -246,13 +246,10 @@ pages.inventory = () => {
     } catch (err) { toast(err.message, "error"); }
   };
   $("#btn-apply-all").onclick = async () => {
-    if (!confirm("Mount the central opencode config into ALL workshops with the opencode SDK?")) return;
+    if (!confirm("Mount the central opencode config into ALL workshops with the opencode SDK? Running workshops are briefly stopped and restarted.")) return;
     try {
-      const { results } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ all: true }) });
-      const list = results || [];
-      const failed = list.filter((r) => r.error);
-      toast(`Applied to ${list.length - failed.length}/${list.length} workshops` + (failed.length ? ` (${failed.length} failed)` : ""), failed.length ? "error" : "ok");
-      load();
+      const { jobId } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ all: true }) });
+      renderJobPanel($("#job-panel"), jobId, load);
     } catch (err) { toast(err.message, "error"); }
   };
   $("#btn-upgrade-all").onclick = async () => {
@@ -360,11 +357,10 @@ pages.detail = () => {
         } catch (err) { toast(err.message, "error"); }
       };
       $("#oc-apply").onclick = async () => {
+        if (!confirm("Mount the central config? The workshop is briefly stopped and restarted.")) return;
         try {
-          const { results } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
-          const r = results[0];
-          if (r.error) toast(r.error, "error");
-          else { toast("Config mount applied", "ok"); renderChangePanel($("#change-panel"), r.changeId, load); }
+          const { jobId } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
+          renderJobPanel($("#job-panel"), jobId, load);
         } catch (err) { toast(err.message, "error"); }
       };
     } else {
@@ -396,7 +392,77 @@ pages.detail = () => {
     }
   };
 
+  const loadDevices = async () => {
+    const listEl = $("#devices-list");
+    const serialsEl = $("#serials-list");
+    try {
+      const data = await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/devices`);
+      const devs = data.devices || [];
+      if (!devs.length) {
+        listEl.innerHTML = `<p class="muted">No passthrough devices configured.</p>`;
+      } else {
+        listEl.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Device</th><th>Type</th><th>Match / source</th><th>Boot</th><th></th></tr></thead><tbody>` +
+          devs.map((d) => {
+            const a = d.attrs || {};
+            const match = a.source || [a.subsystem && "subsystem:" + a.subsystem, a.vendorid && "vendor:" + a.vendorid, a.productid && "product:" + a.productid].filter(Boolean).join(" ") || "—";
+            const safety = d.passthrough
+              ? (d.bootSafe ? `<span class="badge ok">safe</span>` : `<span class="badge err">blocks boot</span>`)
+              : `<span class="muted">workshop</span>`;
+            let buttons = "";
+            if (d.passthrough && !d.bootSafe) buttons += `<button class="secondary" data-safe="${esc(d.name)}">Make boot-safe</button> `;
+            if (d.passthrough) buttons += `<button class="danger" data-detach="${esc(d.name)}">Detach</button>`;
+            return `<tr><td><code>${esc(d.name)}</code></td><td>${esc(a.type || "?")}</td><td class="folder">${esc(match)}</td><td>${safety}</td><td>${buttons}</td></tr>`;
+          }).join("") + `</tbody></table></div>`;
+      }
+      const serials = data.serials || [];
+      if (!serials.length) {
+        serialsEl.innerHTML = `<p class="muted">No serial devices currently plugged into the host (ttyUSB / ttyACM).</p>`;
+      } else {
+        serialsEl.innerHTML = serials.map((s) => `
+          <div class="sdk-result">
+            <code>${esc(s.path)}</code>
+            <span class="muted">${esc(s.model || "")}${s.vendorId ? " (" + esc(s.vendorId) + ":" + esc(s.productId) + ")" : ""}</span>
+            ${s.byId ? `<span class="muted" title="${esc(s.byId)}">by-id</span>` : ""}
+            <span class="spacer"></span>
+            <button class="primary" data-attach="${esc(s.path)}">Attach</button>
+          </div>`).join("");
+      }
+    } catch (err) {
+      listEl.innerHTML = `<div class="banner warn">${esc(err.message)}</div>`;
+      serialsEl.innerHTML = "";
+    }
+  };
+
+  $("#devices-section").addEventListener("click", async (e) => {
+    const attach = e.target.closest("[data-attach]");
+    const detach = e.target.closest("[data-detach]");
+    const safe = e.target.closest("[data-safe]");
+    try {
+      if (attach) {
+        await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/devices/attach`, {
+          method: "POST", body: JSON.stringify({ path: attach.dataset.attach }),
+        });
+        toast("Device attached (hotplug, boot-safe)", "ok");
+      } else if (detach) {
+        if (!confirm(`Detach device "${detach.dataset.detach}"?`)) return;
+        await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/devices/detach`, {
+          method: "POST", body: JSON.stringify({ device: detach.dataset.detach }),
+        });
+        toast("Device detached", "ok");
+      } else if (safe) {
+        await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/devices/make-safe`, {
+          method: "POST", body: JSON.stringify({ device: safe.dataset.safe }),
+        });
+        toast("Device is now boot-safe", "ok");
+      } else return;
+      loadDevices();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
   load();
+  loadDevices();
   setInterval(load, 10000);
 };
 
@@ -503,13 +569,10 @@ pages.config = () => {
   };
   $("#config-reload").onclick = load;
   $("#config-apply-all").onclick = async () => {
-    if (!confirm("Mount this config into ALL workshops with the opencode SDK?")) return;
+    if (!confirm("Mount this config into ALL workshops with the opencode SDK? Running workshops are briefly stopped and restarted.")) return;
     try {
-      const { results } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ all: true }) });
-      const list = results || [];
-      $("#apply-results").innerHTML = `<div class="panel"><h2>Apply results</h2>` +
-        (list.length ? list.map((r) => `<div class="step ${r.error ? "error" : "done"}"><span class="dot"></span><strong>${esc(r.name)}</strong><span class="muted">${esc(r.error || "change " + r.changeId)}</span></div>`).join("") : `<p class="muted">No workshops with the opencode SDK found.</p>`) +
-        `</div>`;
+      const { jobId } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ all: true }) });
+      renderJobPanel($("#job-panel"), jobId);
     } catch (err) { toast(err.message, "error"); }
   };
   load();

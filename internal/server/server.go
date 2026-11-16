@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"workshop-spawner/internal/config"
+	"workshop-spawner/internal/enrich"
 	"workshop-spawner/internal/inventory"
 	"workshop-spawner/internal/oc"
 	"workshop-spawner/internal/wsd"
@@ -28,12 +29,13 @@ type Server struct {
 	Client *wsd.Client
 	Agg    *inventory.Aggregator
 	OC     *oc.Manager
+	LXD    *enrich.LXD
 	Jobs   *JobManager
 	csrf   string
 	pages  map[string]*template.Template
 }
 
-func New(cfg config.Config, client *wsd.Client, agg *inventory.Aggregator, ocm *oc.Manager) (*Server, error) {
+func New(cfg config.Config, client *wsd.Client, agg *inventory.Aggregator, ocm *oc.Manager, lxd *enrich.LXD) (*Server, error) {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
 		return nil, err
@@ -43,6 +45,7 @@ func New(cfg config.Config, client *wsd.Client, agg *inventory.Aggregator, ocm *
 		Client: client,
 		Agg:    agg,
 		OC:     ocm,
+		LXD:    lxd,
 		Jobs:   NewJobManager(),
 		csrf:   hex.EncodeToString(buf),
 		pages:  make(map[string]*template.Template),
@@ -77,6 +80,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/workshops/{pid}/{name}", s.apiWorkshop)
 	mux.HandleFunc("POST /api/workshops/{pid}/{name}/actions", s.apiAction)
 	mux.HandleFunc("POST /api/workshops/{pid}/{name}/terminal", s.apiTerminal)
+	mux.HandleFunc("GET /api/workshops/{pid}/{name}/devices", s.apiDevices)
+	mux.HandleFunc("POST /api/workshops/{pid}/{name}/devices/attach", s.apiDeviceAttach)
+	mux.HandleFunc("POST /api/workshops/{pid}/{name}/devices/detach", s.apiDeviceDetach)
+	mux.HandleFunc("POST /api/workshops/{pid}/{name}/devices/make-safe", s.apiDeviceMakeSafe)
 	mux.HandleFunc("GET /api/changes/{id}", s.apiChange)
 	mux.HandleFunc("POST /api/changes/{id}/abort", s.apiAbortChange)
 	mux.HandleFunc("GET /api/sdks/find", s.apiFindSdks)

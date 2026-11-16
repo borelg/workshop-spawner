@@ -211,13 +211,8 @@ func (s *Server) runSpawnJob(jobID string, req spawn.Request) {
 	}
 
 	if req.CentralConfig && hasOC {
-		s.Jobs.Step(jobID, "config", "running", "")
-		changeID, err := s.OC.ApplyConfig(ctx, project.ID, req.Name)
-		if err != nil {
-			fail("config", err)
-			return
-		}
-		if _, err := s.Client.WaitChange(ctx, changeID, 0); err != nil {
+		s.Jobs.Step(jobID, "config", "running", "stop → remount → start")
+		if err := s.OC.ApplyConfig(ctx, project.ID, req.Name, true); err != nil {
 			fail("config", err)
 			return
 		}
@@ -312,27 +307,15 @@ func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	type result struct {
-		ProjectID string `json:"projectId"`
-		Name      string `json:"name"`
-		ChangeID  string `json:"changeId,omitempty"`
-		Error     string `json:"error,omitempty"`
+	type target struct {
+		pid, name string
+		running   bool
 	}
-	results := []result{}
-	apply := func(pid, name string) {
-		res := result{ProjectID: pid, Name: name}
-		changeID, err := s.OC.ApplyConfig(r.Context(), pid, name)
-		if err != nil {
-			res.Error = err.Error()
-		} else {
-			res.ChangeID = changeID
-		}
-		results = append(results, res)
-	}
+	var targets []target
 	if body.All {
 		for _, e := range s.Agg.Snapshot().Entries {
 			if e.Launched && e.HasSdk("opencode") {
-				apply(e.ProjectID, e.Name)
+				targets = append(targets, target{e.ProjectID, e.Name, e.Running})
 			}
 		}
 	} else {
@@ -340,9 +323,40 @@ func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "projectId and name required (or all=true)")
 			return
 		}
-		apply(body.ProjectID, body.Name)
+		e, ok := s.findEntry(body.ProjectID, body.Name)
+		if !ok {
+			writeError(w, http.StatusNotFound, "workshop not found in inventory")
+			return
+		}
+		targets = append(targets, target{e.ProjectID, e.Name, e.Running})
 	}
-	writeOK(w, map[string]any{"results": results})
+	if len(targets) == 0 {
+		writeError(w, http.StatusBadRequest, "no workshops with the opencode SDK found")
+		return
+	}
+	steps := make([]string, len(targets))
+	for i, t := range targets {
+		steps[i] = t.name
+	}
+	job := s.Jobs.New("apply-config", steps)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(targets))*5*time.Minute)
+		defer cancel()
+		var firstErr error
+		for _, t := range targets {
+			s.Jobs.Step(job.ID, t.name, "running", "stop → remount → start")
+			if err := s.OC.ApplyConfig(ctx, t.pid, t.name, t.running); err != nil {
+				s.Jobs.Step(job.ID, t.name, "error", err.Error())
+				if firstErr == nil {
+					firstErr = fmt.Errorf("%s: %w", t.name, err)
+				}
+				continue
+			}
+			s.Jobs.Step(job.ID, t.name, "done", "central config mounted")
+		}
+		s.Jobs.Finish(job.ID, firstErr)
+	}()
+	writeOK(w, map[string]any{"jobId": job.ID})
 }
 
 func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {

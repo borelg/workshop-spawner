@@ -158,11 +158,13 @@ func TestAnnotateAndUpgrade(t *testing.T) {
 		t.Fatalf("exec must specify group-id alongside user-id: %v", fd.LastExec)
 	}
 
-	changeID, err := m.ApplyConfig(context.Background(), "p1", "dev")
-	if err != nil || changeID == "" {
-		t.Fatalf("apply: %q %v", changeID, err)
+	if err := m.ApplyConfig(context.Background(), "p1", "dev", true); err != nil {
+		t.Fatalf("apply: %v", err)
 	}
 	if fd.LastRemount["host-source"] != dir {
 		t.Fatalf("remount: %+v", fd.LastRemount)
+	}
+	if fd.LastAction["action"] != "start" {
+		t.Fatalf("expected stop→remount→start sequence, last action: %+v", fd.LastAction)
 	}
 }

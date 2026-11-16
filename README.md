@@ -17,13 +17,18 @@ No more hunting through folders to remember which workshop lives where.
   is gone) are flagged instead of silently wasting disk.
 - **One-click terminal** — opens your terminal emulator already inside the workshop,
   in the right project folder. No `cd`, no `workshop shell` typing.
+- **Device passthrough** — attach host serial devices (ESP32, Arduino, any ttyUSB/ttyACM)
+  from the workshop's detail page as boot-safe hotplug devices: the workshop starts even
+  when the device is unplugged, and it appears inside automatically when connected.
+  Existing required char devices that block boot can be fixed with one click.
 - **Full lifecycle control** — start, stop, launch, refresh, restore, remove, with live
   task progress and abort.
 - **Spawn wizard** — pick a folder, a name, a base and SDKs from the SDK Store;
   Workshop Spawner writes `workshop.yaml`, launches it, mounts your central opencode
   config and upgrades opencode to the latest release. One form, done.
 - **Centralized opencode config** — one `opencode.json` on the host, edited in the browser
-  (API keys masked), mounted into every workshop. Edit once, applies everywhere instantly.
+  (API keys masked), mounted into every workshop's `~/.config/opencode`. Edit once,
+  applies everywhere instantly. Mounting into a workshop briefly stops and restarts it.
 - **opencode freshness** — installed version vs. the latest on npm, per workshop or in bulk,
   upgraded in place.
 
@@ -72,6 +77,16 @@ Open **http://127.0.0.1:8484** — your workshops are already there.
 Removing a workshop deletes its environment but keeps the definition file, so it stays
 listed as *Not launched* and can be recreated with **Launch**. Delete the definition file
 (`workshop.yaml` or `.workshop/<name>.yaml`) to remove it from the list entirely.
+
+### Serial devices (ESP32 & friends)
+
+On a workshop's detail page, the **Devices** panel lists passthrough devices and the
+serial devices currently plugged into the host. **Attach** adds a device as an LXD
+`unix-hotplug` device matched by USB vendor/product ID — boot-safe and hot-pluggable,
+owned by your user inside the workshop. If a device was added elsewhere as a plain
+`unix-char` device (which refuses to boot when unplugged), **Make boot-safe** converts
+it: to hotplug when the device is present, or to major/minor form when it is absent.
+**Detach** removes passthrough devices; workshop-managed mounts and tunnels are protected.
 
 ## Configuration
 

@@ -94,7 +94,11 @@ func runServe() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go agg.Run(ctx, cfg.RefreshInterval)
-	srv, err := server.New(cfg, client, agg, ocm)
+	var lxd *enrich.LXD
+	if cfg.LXDEnabled {
+		lxd = enrich.NewLXD(cfg.LXDSocket, cfg.LXDProject)
+	}
+	srv, err := server.New(cfg, client, agg, ocm, lxd)
 	if err != nil {
 		return err
 	}

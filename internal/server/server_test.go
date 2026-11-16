@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"workshop-spawner/internal/config"
+	"workshop-spawner/internal/enrich"
 	"workshop-spawner/internal/inventory"
 	"workshop-spawner/internal/oc"
 	"workshop-spawner/internal/server"
@@ -25,6 +28,77 @@ type testEnv struct {
 	fd   *wsdfake.Daemon
 	cfg  config.Config
 	csrf string
+	lxd  *fakeLXD
+}
+
+type fakeLXD struct {
+	mu      sync.Mutex
+	devices map[string]map[string]string
+	patches []map[string]any
+}
+
+func newFakeLXD(t *testing.T) (*enrich.LXD, *fakeLXD) {
+	t.Helper()
+	fl := &fakeLXD{devices: map[string]map[string]string{
+		"ttyUSB0": {"type": "unix-char", "source": "/dev/ttyUSB0", "path": "/dev/ttyUSB0"},
+		"root":    {"type": "disk", "path": "/", "pool": "default"},
+	}}
+	socket := filepath.Join(t.TempDir(), "lxd.socket")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/1.0/instances", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"type": "sync", "status_code": 200,
+			"metadata": []map[string]any{{
+				"name": "dev-p1", "status": "Running", "last_used_at": time.Now(),
+			}},
+		})
+	})
+	mux.HandleFunc("/1.0/instances/dev-p1", func(w http.ResponseWriter, r *http.Request) {
+		fl.mu.Lock()
+		defer fl.mu.Unlock()
+		if r.Method == "PATCH" {
+			var body struct {
+				Devices map[string]any `json:"devices"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			fl.patches = append(fl.patches, body.Devices)
+			for k, v := range body.Devices {
+				if v == nil {
+					delete(fl.devices, k)
+					continue
+				}
+				attrs := map[string]string{}
+				for ak, av := range v.(map[string]any) {
+					attrs[ak] = av.(string)
+				}
+				fl.devices[k] = attrs
+			}
+			json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status_code": 200})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"type": "sync", "status_code": 200,
+			"metadata": map[string]any{"name": "dev-p1", "status": "Running", "devices": fl.devices},
+		})
+	})
+	mux.HandleFunc("/1.0/instances/dev-p1/state", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"type": "sync", "status_code": 200,
+			"metadata": map[string]any{
+				"cpu":    map[string]any{"usage": 0},
+				"memory": map[string]any{"usage": 1024, "total": 4096},
+				"disk":   map[string]any{},
+			},
+		})
+	})
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close(); ln.Close() })
+	return enrich.NewLXD(socket, ""), fl
 }
 
 func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
@@ -51,7 +125,8 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 	}
 	store := oc.NewStore(cfg.OpencodeConfigDir, cfg.UID, cfg.GID)
 	ocm := oc.NewManager(client, store, oc.NewNpm(cfg.NPMRegistry, time.Hour))
-	agg := inventory.New(client, nil, nil, ocm, false, false)
+	lxd, fl := newFakeLXD(t)
+	agg := inventory.New(client, nil, lxd, ocm, false, true)
 	fd.Projects = []wsd.Project{{ID: "p1", Path: filepath.Join(home, "proj")}}
 	fd.Workshops["p1"] = &wsd.Workshops{
 		Workshops: []*wsd.WorkshopInfo{{
@@ -60,13 +135,13 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 		}},
 	}
 	agg.Refresh(context.Background())
-	srv, err := server.New(cfg, client, agg, ocm)
+	srv, err := server.New(cfg, client, agg, ocm, lxd)
 	if err != nil {
 		t.Fatal(err)
 	}
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
-	env := &testEnv{http: hs, fd: fd, cfg: cfg}
+	env := &testEnv{http: hs, fd: fd, cfg: cfg, lxd: fl}
 	req, _ := http.NewRequest("GET", hs.URL+"/", nil)
 	if cfg.AuthToken != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
@@ -138,6 +213,59 @@ func TestSnapshotAPI(t *testing.T) {
 	entries := data["entries"].([]any)
 	if len(entries) != 1 {
 		t.Fatalf("entries: %v", entries)
+	}
+}
+
+func TestDevicesFlow(t *testing.T) {
+	env := newTestEnv(t, nil)
+	rsp, data := env.do(t, "GET", "/api/workshops/p1/dev/devices", "", false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("devices: %d %v", rsp.StatusCode, data)
+	}
+	devs := data["devices"].([]any)
+	if len(devs) != 2 {
+		t.Fatalf("expected 2 devices: %v", devs)
+	}
+	var tty map[string]any
+	for _, d := range devs {
+		dm := d.(map[string]any)
+		if dm["name"] == "ttyUSB0" {
+			tty = dm
+		}
+	}
+	if tty == nil || tty["bootSafe"] != false || tty["passthrough"] != true {
+		t.Fatalf("ttyUSB0 view: %v", tty)
+	}
+
+	rsp, data = env.do(t, "POST", "/api/workshops/p1/dev/devices/make-safe", `{"device":"ttyUSB0"}`, false)
+	if rsp.StatusCode != 200 || data["kind"] != "major-minor" {
+		t.Fatalf("make-safe: %d %v", rsp.StatusCode, data)
+	}
+	env.lxd.mu.Lock()
+	fixed := env.lxd.devices["ttyUSB0"]
+	env.lxd.mu.Unlock()
+	if fixed["major"] != "188" || fixed["minor"] != "0" {
+		t.Fatalf("device not made boot-safe: %v", fixed)
+	}
+
+	rsp, data = env.do(t, "POST", "/api/workshops/p1/dev/devices/detach", `{"device":"root"}`, false)
+	if rsp.StatusCode != 400 {
+		t.Fatalf("must refuse removing workshop-managed disk: %d %v", rsp.StatusCode, data)
+	}
+	rsp, data = env.do(t, "POST", "/api/workshops/p1/dev/devices/detach", `{"device":"ttyUSB0"}`, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("detach: %d %v", rsp.StatusCode, data)
+	}
+	env.lxd.mu.Lock()
+	_, exists := env.lxd.devices["ttyUSB0"]
+	env.lxd.mu.Unlock()
+	if exists {
+		t.Fatal("device should be removed")
+	}
+
+	rsp, _ = env.do(t, "POST", "/api/workshops/p1/dev/devices/attach", `{"path":"/dev/ttyUSB99"}`, false)
+	if rsp.StatusCode != 400 {
+		t.Fatalf("attach of absent device should fail: %d", rsp.StatusCode)
 	}
 }
 
@@ -299,15 +427,15 @@ func TestApplyAndUpgrade(t *testing.T) {
 	if rsp.StatusCode != 200 {
 		t.Fatalf("apply: %d %v", rsp.StatusCode, data)
 	}
-	results := data["results"].([]any)
-	if len(results) != 1 {
-		t.Fatalf("results: %v", results)
+	job := waitForJob(t, env, data["jobId"].(string))
+	if job["status"] != "done" {
+		t.Fatalf("apply job: %v", job)
 	}
 	rsp, data = env.do(t, "POST", "/api/opencode/upgrade", `{"all":true}`, false)
 	if rsp.StatusCode != 200 {
 		t.Fatalf("upgrade: %d %v", rsp.StatusCode, data)
 	}
-	job := waitForJob(t, env, data["jobId"].(string))
+	job = waitForJob(t, env, data["jobId"].(string))
 	if job["status"] != "done" {
 		t.Fatalf("upgrade job: %v", job)
 	}

@@ -1,6 +1,7 @@
 package enrich
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,15 +15,17 @@ import (
 )
 
 type LXDInstance struct {
-	Name       string            `json:"name"`
-	Status     string            `json:"status"`
-	Type       string            `json:"type"`
-	CreatedAt  time.Time         `json:"created_at"`
-	LastUsedAt time.Time         `json:"last_used_at"`
-	Config     map[string]string `json:"config"`
+	Name       string                       `json:"name"`
+	Status     string                       `json:"status"`
+	Type       string                       `json:"type"`
+	CreatedAt  time.Time                    `json:"created_at"`
+	LastUsedAt time.Time                    `json:"last_used_at"`
+	Config     map[string]string            `json:"config"`
+	Devices    map[string]map[string]string `json:"devices"`
 }
 
 type LXDStats struct {
+	Instance   string    `json:"instance,omitempty"`
 	Status     string    `json:"status"`
 	CPUPercent float64   `json:"cpuPercent"`
 	MemUsage   uint64    `json:"memUsage"`
@@ -69,6 +72,10 @@ func NewLXD(socketPath, project string) *LXD {
 }
 
 func (l *LXD) get(ctx context.Context, path string, out any) error {
+	return l.do(ctx, "GET", path, nil, out)
+}
+
+func (l *LXD) do(ctx context.Context, method, path string, body any, out any) error {
 	u, err := url.Parse("http://localhost" + path)
 	if err != nil {
 		return err
@@ -78,9 +85,20 @@ func (l *LXD) get(ctx context.Context, path string, out any) error {
 		q.Set("project", l.project)
 		u.RawQuery = q.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), reader)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	rsp, err := l.http.Do(req)
 	if err != nil {
@@ -106,6 +124,18 @@ func (l *LXD) get(ctx context.Context, path string, out any) error {
 	return nil
 }
 
+func (l *LXD) GetInstance(ctx context.Context, name string) (*LXDInstance, error) {
+	var inst LXDInstance
+	if err := l.get(ctx, "/1.0/instances/"+name, &inst); err != nil {
+		return nil, err
+	}
+	return &inst, nil
+}
+
+func (l *LXD) PatchDevices(ctx context.Context, name string, devices map[string]any) error {
+	return l.do(ctx, "PATCH", "/1.0/instances/"+name, map[string]any{"devices": devices}, nil)
+}
+
 func (l *LXD) Instances(ctx context.Context) ([]LXDInstance, error) {
 	var instances []LXDInstance
 	if err := l.get(ctx, "/1.0/instances?recursion=1", &instances); err != nil {
@@ -129,6 +159,7 @@ type lxdState struct {
 
 func (l *LXD) Stats(ctx context.Context, inst LXDInstance) LXDStats {
 	stats := LXDStats{
+		Instance:   inst.Name,
 		Status:     inst.Status,
 		CreatedAt:  inst.CreatedAt,
 		LastUsedAt: inst.LastUsedAt,
