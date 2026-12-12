@@ -5,6 +5,29 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 }[c]));
 
+function focusKey(el) {
+  if (el.id) return "#" + CSS.escape(el.id);
+  for (const attr of ["data-action", "data-terminal", "data-copy", "data-add", "data-rm",
+    "data-chan", "data-attach", "data-detach", "data-safe"]) {
+    if (el.hasAttribute(attr)) return `[${attr}="${CSS.escape(el.getAttribute(attr))}"]`;
+  }
+  if (el.tagName === "A" && el.getAttribute("href")) return `a[href="${CSS.escape(el.getAttribute("href"))}"]`;
+  return null;
+}
+
+function setHTML(el, html) {
+  if (el._lastHTML === html) return false;
+  const active = document.activeElement;
+  const key = active && el.contains(active) ? focusKey(active) : null;
+  el.innerHTML = html;
+  el._lastHTML = html;
+  if (key) {
+    const next = el.querySelector(key);
+    if (next) next.focus({ preventScroll: true });
+  }
+  return true;
+}
+
 function csrf() {
   const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
   return m ? m[1] : "";
@@ -17,7 +40,7 @@ async function api(path, opts = {}) {
   if (token) headers["Authorization"] = "Bearer " + token;
   const rsp = await fetch(path, { ...opts, headers });
   if (rsp.status === 401) {
-    const t = window.prompt("This dashboard requires an auth token (snap set workshop-spawner auth-token=...):");
+    const t = await askToken();
     if (t) { localStorage.setItem("ws_token", t); location.reload(); }
     throw new Error("authentication required");
   }
@@ -27,23 +50,139 @@ async function api(path, opts = {}) {
   return data;
 }
 
-let toastTimer;
-function toast(msg, kind = "ok") {
-  const el = $("#toast");
-  el.textContent = msg;
-  el.className = kind;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 5000);
+function dismissToast(el) {
+  if (!el || !el.isConnected || el.classList.contains("out")) return;
+  el.classList.add("out");
+  setTimeout(() => el.remove(), 200);
 }
+
+function toast(msg, kind = "ok", action = null) {
+  const wrap = $("#toasts");
+  const el = document.createElement("div");
+  el.className = "toast " + kind;
+  const span = document.createElement("span");
+  span.textContent = msg;
+  el.appendChild(span);
+  if (action) {
+    const act = document.createElement("button");
+    act.type = "button";
+    act.className = "toast-action";
+    act.textContent = action.label;
+    act.onclick = () => { action.fn(); dismissToast(el); };
+    el.appendChild(act);
+  }
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "toast-close";
+  close.setAttribute("aria-label", "Dismiss notification");
+  close.textContent = "×";
+  close.onclick = () => dismissToast(el);
+  el.appendChild(close);
+  wrap.appendChild(el);
+  while (wrap.children.length > 4) dismissToast(wrap.firstElementChild);
+  if (kind !== "error") setTimeout(() => dismissToast(el), 5000);
+}
+
+let modalOpen = false;
+function openModal(opts) {
+  if (modalOpen) return Promise.resolve(opts.input ? null : false);
+  modalOpen = true;
+  return new Promise((resolve) => {
+    const backdrop = $("#modal-backdrop");
+    const inputWrap = $("#modal-input-wrap");
+    const inputEl = $("#modal-input");
+    const confirmBtn = $("#modal-confirm");
+    const cancelBtn = $("#modal-cancel");
+    const prevFocus = document.activeElement;
+    const inp = opts.input || null;
+
+    $("#modal-title").textContent = opts.title || "";
+    $("#modal-body").textContent = opts.message || "";
+    confirmBtn.textContent = opts.confirmLabel || "Confirm";
+    cancelBtn.textContent = opts.cancelLabel || "Cancel";
+    confirmBtn.classList.toggle("danger", !!opts.danger);
+    confirmBtn.classList.toggle("primary", !opts.danger);
+    inputWrap.classList.toggle("hidden", !inp);
+    if (inp) {
+      $("#modal-input-label").textContent = inp.label || "";
+      inputEl.type = inp.type || "text";
+      inputEl.placeholder = inp.placeholder || "";
+      inputEl.value = "";
+      confirmBtn.disabled = !!inp.expected;
+    } else confirmBtn.disabled = false;
+
+    const close = (result) => {
+      backdrop.classList.add("hidden");
+      document.body.classList.remove("modal-open");
+      document.removeEventListener("keydown", onKey, true);
+      backdrop.removeEventListener("click", onBackdrop);
+      confirmBtn.onclick = null;
+      cancelBtn.onclick = null;
+      inputEl.oninput = null;
+      modalOpen = false;
+      if (prevFocus && prevFocus.isConnected) prevFocus.focus({ preventScroll: true });
+      resolve(result);
+    };
+    const doConfirm = () => close(inp ? inputEl.value : true);
+    const doCancel = () => close(inp ? null : false);
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); doCancel(); }
+      else if (e.key === "Enter" && document.activeElement === inputEl) {
+        e.preventDefault();
+        if (!confirmBtn.disabled) doConfirm();
+      } else if (e.key === "Tab") {
+        const f = Array.from(backdrop.querySelectorAll("button, input"))
+          .filter((el) => !el.disabled && el.offsetParent !== null);
+        if (!f.length) return;
+        const first = f[0], last = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    };
+    const onBackdrop = (e) => { if (e.target === backdrop) doCancel(); };
+    if (inp && inp.expected) {
+      inputEl.oninput = () => { confirmBtn.disabled = inputEl.value !== inp.expected; };
+    }
+    confirmBtn.onclick = doConfirm;
+    cancelBtn.onclick = doCancel;
+    document.addEventListener("keydown", onKey, true);
+    backdrop.addEventListener("click", onBackdrop);
+    backdrop.classList.remove("hidden");
+    document.body.classList.add("modal-open");
+    (inp ? inputEl : confirmBtn).focus();
+  });
+}
+
+let tokenAsk = null;
+function askToken() {
+  if (!tokenAsk) {
+    tokenAsk = openModal({
+      title: "Authentication required",
+      message: "This dashboard requires an auth token. Set one with: sudo snap set workshop-spawner auth-token=…",
+      confirmLabel: "Save token",
+      input: { label: "Auth token", type: "password", placeholder: "paste token…" },
+    }).then((v) => { tokenAsk = null; return v; });
+  }
+  return tokenAsk;
+}
+
+const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const nf0 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const nf1 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
 function relTime(iso) {
   if (!iso || iso.startsWith("0001-")) return "—";
-  const d = new Date(iso);
-  const secs = Math.floor((Date.now() - d.getTime()) / 1000);
-  if (secs < 60) return "just now";
-  if (secs < 3600) return Math.floor(secs / 60) + "m ago";
-  if (secs < 86400) return Math.floor(secs / 3600) + "h ago";
-  return Math.floor(secs / 86400) + "d ago";
+  const secs = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
+  const abs = Math.abs(secs);
+  if (abs < 60) return rtf.format(secs, "second");
+  if (abs < 3600) return rtf.format(Math.round(secs / 60), "minute");
+  if (abs < 86400) return rtf.format(Math.round(secs / 3600), "hour");
+  return rtf.format(Math.round(secs / 86400), "day");
+}
+
+function absTime(iso) {
+  if (!iso || iso.startsWith("0001-")) return "";
+  return new Date(iso).toLocaleString();
 }
 
 function fmtBytes(n) {
@@ -51,7 +190,7 @@ function fmtBytes(n) {
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
   let i = 0;
   while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return n.toFixed(n >= 100 || i === 0 ? 0 : 1) + " " + units[i];
+  return (n >= 100 || i === 0 ? nf0 : nf1).format(n) + " " + units[i];
 }
 
 function statusBadge(status) {
@@ -88,21 +227,28 @@ document.addEventListener("click", async (e) => {
   }
 });
 
+const jobLabels = {
+  "spawn": "Spawning workshop",
+  "apply-config": "Applying opencode config",
+  "upgrade-opencode": "Updating opencode",
+};
+
 function renderJobPanel(panel, jobId, onDone) {
   panel.classList.remove("hidden");
   const poll = async () => {
     try {
       const { job } = await api("/api/jobs/" + encodeURIComponent(jobId));
-      let html = `<h2>Job: ${esc(job.kind)} <span class="badge ${job.status === "done" ? "ok" : job.status === "error" ? "err" : "warn"}">${esc(job.status)}</span></h2>`;
+      let html = `<h2>${esc(jobLabels[job.kind] || job.kind)} <span class="badge ${job.status === "done" ? "ok" : job.status === "error" ? "err" : "warn"}">${esc(job.status)}</span></h2>`;
       for (const step of job.steps) {
         html += `<div class="step ${esc(step.status)}"><span class="dot"></span><strong>${esc(step.name)}</strong><span class="muted">${esc(step.detail || "")}</span></div>`;
       }
       if (job.error) html += `<div class="banner error">${esc(job.error)}</div>`;
-      panel.innerHTML = html;
+      setHTML(panel, html);
       if (job.status === "running") setTimeout(poll, 1500);
       else if (onDone) onDone(job);
     } catch (err) {
-      panel.innerHTML = `<div class="banner error">${esc(err.message)}</div>`;
+      setHTML(panel, `<div class="banner error">${esc(err.message)}</div>`);
+      if (onDone) onDone({ status: "error", error: err.message });
     }
   };
   poll();
@@ -118,7 +264,7 @@ function renderChangePanel(panel, changeId, onDone) {
         const p = task.progress || {};
         const pct = p.total > 0 ? Math.round((p.done / p.total) * 100) : (task.status === "Done" ? 100 : 0);
         html += `<div class="step"><strong>${esc(task.summary || task.kind)}</strong></div>`;
-        html += `<div class="progress"><div style="width:${pct}%"></div></div>`;
+        html += `<div class="progress"><div data-p="${pct}" style="transform:scaleX(${pct / 100})"></div></div>`;
         if (task.log && task.log.length) {
           html += `<div class="log">${esc(task.log.slice(-8).join("\n"))}</div>`;
         }
@@ -127,12 +273,26 @@ function renderChangePanel(panel, changeId, onDone) {
       if (!change.ready) {
         html += `<button class="danger" id="abort-change">Abort</button>`;
       }
-      panel.innerHTML = html;
-      const abortBtn = $("#abort-change");
-      if (abortBtn) abortBtn.onclick = async () => {
-        try { await api("/api/changes/" + encodeURIComponent(changeId) + "/abort", { method: "POST", body: "{}" }); }
-        catch (err) { toast(err.message, "error"); }
-      };
+      const prev = Array.from(panel.querySelectorAll(".progress > div")).map((b) => +b.dataset.p || 0);
+      const changed = setHTML(panel, html);
+      if (changed) {
+        panel.querySelectorAll(".progress > div").forEach((bar, i) => {
+          const target = +bar.dataset.p || 0;
+          const from = prev[i];
+          if (from !== undefined && from !== target) {
+            bar.style.transform = `scaleX(${from / 100})`;
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              bar.style.transform = `scaleX(${target / 100})`;
+            }));
+          }
+        });
+        const abortBtn = $("#abort-change");
+        if (abortBtn) abortBtn.onclick = async () => {
+          abortBtn.disabled = true;
+          try { await api("/api/changes/" + encodeURIComponent(changeId) + "/abort", { method: "POST", body: "{}" }); }
+          catch (err) { toast(err.message, "error"); abortBtn.disabled = false; }
+        };
+      }
       if (!change.ready) setTimeout(poll, 1500);
       else {
         if (change.err) toast("Operation failed: " + change.err, "error");
@@ -140,7 +300,7 @@ function renderChangePanel(panel, changeId, onDone) {
         if (onDone) onDone(change);
       }
     } catch (err) {
-      panel.innerHTML = `<div class="banner error">${esc(err.message)}</div>`;
+      setHTML(panel, `<div class="banner error">${esc(err.message)}</div>`);
     }
   };
   poll();
@@ -151,12 +311,14 @@ const pages = {};
 pages.inventory = () => {
   let snapshot = null;
   let pollTimer = null;
+  let firstRender = true;
   const schedule = () => {
     clearInterval(pollTimer);
     const secs = Math.max(2, snapshot && snapshot.refreshInterval ? snapshot.refreshInterval : 5);
     pollTimer = setInterval(load, secs * 1000);
   };
   const load = async () => {
+    if (document.hidden) return;
     try {
       snapshot = await api("/api/snapshot");
       render();
@@ -164,8 +326,12 @@ pages.inventory = () => {
     } catch (err) {
       $("#daemon-error").textContent = err.message;
       $("#daemon-error").classList.remove("hidden");
+      if (!snapshot) {
+        setHTML($("#workshops tbody"), `<tr><td colspan="8" class="muted">Could not load workshops. See the error above.</td></tr>`);
+      }
     }
   };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
   const render = () => {
     if (!snapshot) return;
     const daemonErr = $("#daemon-error");
@@ -180,6 +346,7 @@ pages.inventory = () => {
     } else lxdErr.classList.add("hidden");
     $("#meta-info").textContent =
       `workshopd ${snapshot.daemonVersion || "?"} · ${(snapshot.entries || []).length} workshops · updated ${relTime(snapshot.takenAt)}`;
+    $("#meta-info").title = absTime(snapshot.takenAt);
 
     const q = $("#search").value.toLowerCase();
     const filter = $("#status-filter").value;
@@ -189,7 +356,8 @@ pages.inventory = () => {
       return true;
     });
     const tbody = $("#workshops tbody");
-    tbody.innerHTML = entries.map((e) => {
+    tbody.classList.toggle("animate", firstRender);
+    setHTML(tbody, entries.map((e) => {
       let oc = "—";
       if (e.opencode) {
         const o = e.opencode;
@@ -221,43 +389,94 @@ pages.inventory = () => {
         <td>${oc}</td>
         <td>${git}</td>
         <td class="muted">${res}</td>
-        <td class="muted">${e.stats ? relTime(e.stats.lastUsedAt) : "—"}</td>
+        <td class="muted" title="${e.stats ? esc(absTime(e.stats.lastUsedAt)) : ""}">${e.stats ? relTime(e.stats.lastUsedAt) : "—"}</td>
       </tr>`;
-    }).join("");
-    $("#empty").classList.toggle("hidden", entries.length > 0);
-    $("#empty").textContent = snapshot.daemonError
-      ? "Cannot reach workshopd. Check the error above, then: sudo snap restart workshop-spawner"
-      : "No workshops match. Spawn one, or clear the search and filters.";
+    }).join(""));
+    firstRender = false;
+    const emptyEl = $("#empty");
+    emptyEl.classList.toggle("hidden", entries.length > 0);
+    if (!entries.length) {
+      if (snapshot.daemonError) {
+        setHTML(emptyEl, `Cannot reach workshopd. Check the error above, then run <code>sudo snap restart workshop-spawner</code>.`);
+      } else if (!(snapshot.entries || []).length) {
+        setHTML(emptyEl, `No workshops yet. <a href="/spawn">Spawn your first workshop</a>.`);
+      } else {
+        setHTML(emptyEl, `No workshops match. <a href="/spawn">Spawn a new one</a> or <button class="link" data-clear-filters>clear the search and filters</button>.`);
+      }
+    }
     $("#workshops").classList.toggle("hidden", entries.length === 0);
 
     const orphans = snapshot.orphans || [];
     $("#orphans-section").classList.toggle("hidden", orphans.length === 0);
-    $("#orphans").innerHTML = orphans.map((o) =>
-      `<li><code>${esc(o.instance)}</code> ${statusBadge(o.status)} <span class="muted">created ${relTime(o.createdAt)}</span></li>`).join("");
+    setHTML($("#orphans"), orphans.map((o) =>
+      `<li><code>${esc(o.instance)}</code> ${statusBadge(o.status)} <span class="muted" title="${esc(absTime(o.createdAt))}">created ${relTime(o.createdAt)}</span></li>`).join(""));
   };
-  $("#search").oninput = render;
-  $("#status-filter").onchange = render;
+  const params = new URLSearchParams(location.search);
+  $("#search").value = params.get("q") || "";
+  const statusParam = params.get("status") || "";
+  if (Array.from($("#status-filter").options).some((o) => o.value === statusParam)) {
+    $("#status-filter").value = statusParam;
+  }
+  const syncURL = () => {
+    const p = new URLSearchParams();
+    const q = $("#search").value.trim();
+    const st = $("#status-filter").value;
+    if (q) p.set("q", q);
+    if (st) p.set("status", st);
+    const qs = p.toString();
+    history.replaceState(null, "", location.pathname + (qs ? "?" + qs : ""));
+  };
+  $("#search").oninput = () => { syncURL(); render(); };
+  $("#status-filter").onchange = () => { syncURL(); render(); };
+  $("#empty").addEventListener("click", (e) => {
+    if (e.target.closest("[data-clear-filters]")) {
+      $("#search").value = "";
+      $("#status-filter").value = "";
+      syncURL();
+      render();
+    }
+  });
   $("#refresh-now").onclick = async () => {
+    const btn = $("#refresh-now");
+    btn.disabled = true;
     try {
       snapshot = await api("/api/refresh", { method: "POST", body: "{}" });
       render();
       schedule();
       toast("Inventory refreshed", "ok");
     } catch (err) { toast(err.message, "error"); }
+    finally { btn.disabled = false; }
   };
   $("#btn-apply-all").onclick = async () => {
-    if (!confirm("Mount the central opencode config into ALL workshops with the opencode SDK? Running workshops are briefly stopped and restarted.")) return;
+    const ok = await openModal({
+      title: "Apply config to all workshops",
+      message: "Mount the central opencode config into every workshop with the opencode SDK. Running workshops are briefly stopped and restarted.",
+      confirmLabel: "Apply to all",
+      danger: true,
+    });
+    if (!ok) return;
+    const btn = $("#btn-apply-all");
+    btn.disabled = true;
     try {
       const { jobId } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ all: true }) });
       renderJobPanel($("#job-panel"), jobId, load);
     } catch (err) { toast(err.message, "error"); }
+    finally { btn.disabled = false; }
   };
   $("#btn-upgrade-all").onclick = async () => {
-    if (!confirm("Upgrade opencode to the latest version in ALL running workshops?")) return;
+    const ok = await openModal({
+      title: "Update all opencode",
+      message: "Upgrade opencode to the latest version in every running workshop.",
+      confirmLabel: "Update all",
+    });
+    if (!ok) return;
+    const btn = $("#btn-upgrade-all");
+    btn.disabled = true;
     try {
       const { jobId } = await api("/api/opencode/upgrade", { method: "POST", body: JSON.stringify({ all: true }) });
       renderJobPanel($("#job-panel"), jobId, load);
     } catch (err) { toast(err.message, "error"); }
+    finally { btn.disabled = false; }
   };
   load();
 };
@@ -266,47 +485,78 @@ pages.detail = () => {
   const pid = document.body.dataset.pid;
   const name = document.body.dataset.name;
   let entry = null;
+  let acting = false;
+  let ocBusy = false;
+  let devicesBusy = false;
 
   const load = async () => {
+    if (document.hidden) return;
     try {
       const data = await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}`);
       entry = data.entry;
       render(data);
     } catch (err) {
-      $("#detail-header").innerHTML = `<div class="banner error">${esc(err.message)}</div>`;
+      setHTML($("#detail-header"), `<div class="banner error">${esc(err.message)}</div>`);
     }
   };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { load(); loadDevices(); }
+  });
 
   const render = (data) => {
     const e = data.entry;
-    $("#detail-header").innerHTML = `
+    setHTML($("#detail-header"), `
       <h1>${esc(e.name)} ${statusBadge(e.status)}</h1>
       <p class="muted"><code>${esc(e.projectPath)}</code> ${copyBtn(e.projectPath)}</p>` +
-      (!e.launched ? `<div class="banner warn">This workshop is not launched. The definition file is kept on disk, so <strong>Launch</strong> recreates the environment from scratch. To remove it from the list entirely, delete its definition file (workshop.yaml or .workshop/${esc(e.name)}.yaml) in the project folder.</div>` : "");
+      (!e.launched ? `<div class="banner warn">This workshop is not launched. The definition file is kept on disk, so <strong>Launch</strong> recreates the environment from scratch. To remove it from the list entirely, delete its definition file (workshop.yaml or .workshop/${esc(e.name)}.yaml) in the project folder.</div>` : ""));
 
     const actions = [];
     if (e.running) actions.push("stop", "refresh", "restore");
     else if (e.launched) actions.push("start");
     else actions.push("launch");
     if (e.launched) actions.push("remove");
-    $("#detail-actions").innerHTML =
+    setHTML($("#detail-actions"),
       `<button class="secondary" data-terminal="${esc(pid)}/${esc(name)}">Open terminal</button>` +
       actions.map((a) =>
-        `<button data-action="${a}" class="${a === "remove" ? "danger" : a === "stop" ? "secondary" : "primary"}">${a[0].toUpperCase() + a.slice(1)}</button>`).join("");
+        `<button data-action="${a}" class="${a === "remove" ? "danger" : a === "stop" ? "secondary" : "primary"}">${a[0].toUpperCase() + a.slice(1)}</button>`).join(""));
     document.querySelectorAll("[data-action]").forEach((btn) => {
       btn.onclick = async () => {
+        if (acting) return;
         const action = btn.dataset.action;
+        const label = action[0].toUpperCase() + action.slice(1);
         let confirmName = "";
         if (action === "remove") {
-          confirmName = window.prompt(`Type the workshop name "${name}" to confirm removal:`);
-          if (confirmName !== name) return;
-        } else if (!confirm(`Run "${action}" on ${name}?`)) return;
+          const typed = await openModal({
+            title: "Remove workshop",
+            message: `This deletes the "${name}" environment. The definition file is kept, so it stays listed as Not launched and can be launched again. Type the workshop name to confirm.`,
+            confirmLabel: "Remove workshop",
+            danger: true,
+            input: { label: "Workshop name", placeholder: "type the name to confirm…", expected: name },
+          });
+          if (typed !== name) return;
+          confirmName = typed;
+        } else {
+          const messages = {
+            start: `Start "${name}"?`,
+            stop: `Stop "${name}"? The environment is shut down; your files are kept.`,
+            launch: `Launch "${name}"? The environment is created from the definition file.`,
+          };
+          const ok = await openModal({
+            title: `${label} workshop`,
+            message: messages[action] || `${label} "${name}"?`,
+            confirmLabel: label,
+          });
+          if (!ok) return;
+        }
+        acting = true;
+        btn.disabled = true;
         try {
           const { changeId } = await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/actions`, {
             method: "POST", body: JSON.stringify({ action, confirm: confirmName }),
           });
           renderChangePanel($("#change-panel"), changeId, load);
         } catch (err) { toast(err.message, "error"); }
+        finally { acting = false; btn.disabled = false; }
       };
     });
 
@@ -331,13 +581,13 @@ pages.detail = () => {
     if (e.notes && e.notes.length) {
       kv.push(["Notes", e.notes.join(" · ")]);
     }
-    $("#info-section").innerHTML = `<h2>Details</h2><dl class="kv">${kv.map(([k, v]) =>
-      `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+    setHTML($("#info-section"), `<h2>Details</h2><dl class="kv">${kv.map(([k, v]) =>
+      `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`);
 
     const ocSection = $("#oc-section");
     if (e.opencode) {
       const o = e.opencode;
-      ocSection.innerHTML = `
+      setHTML(ocSection, `
         <h2>opencode</h2>
         <dl class="kv">
           <dt>Installed</dt><dd>${esc(o.installed || "unknown")}</dd>
@@ -349,22 +599,38 @@ pages.detail = () => {
         <div class="toolbar" style="margin-top:12px">
           <button id="oc-upgrade" class="primary">Update opencode</button>
           <button id="oc-apply" class="secondary">Apply central config</button>
-        </div>`;
+        </div>`);
       $("#oc-upgrade").onclick = async () => {
+        if (ocBusy) return;
+        ocBusy = true;
+        const btn = $("#oc-upgrade");
+        btn.disabled = true;
         try {
           const { jobId } = await api("/api/opencode/upgrade", { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
           renderJobPanel($("#job-panel"), jobId, load);
         } catch (err) { toast(err.message, "error"); }
+        finally { ocBusy = false; btn.disabled = false; }
       };
       $("#oc-apply").onclick = async () => {
-        if (!confirm("Mount the central config? The workshop is briefly stopped and restarted.")) return;
+        if (ocBusy) return;
+        const ok = await openModal({
+          title: "Apply central config",
+          message: `Mount the central opencode config into "${name}". The workshop is briefly stopped and restarted.`,
+          confirmLabel: "Apply config",
+          danger: true,
+        });
+        if (!ok) return;
+        ocBusy = true;
+        const btn = $("#oc-apply");
+        btn.disabled = true;
         try {
           const { jobId } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
           renderJobPanel($("#job-panel"), jobId, load);
         } catch (err) { toast(err.message, "error"); }
+        finally { ocBusy = false; btn.disabled = false; }
       };
     } else {
-      ocSection.innerHTML = `<h2>opencode</h2><p class="muted">This workshop does not include the opencode SDK.</p>`;
+      setHTML(ocSection, `<h2>opencode</h2><p class="muted">This workshop does not include the opencode SDK.</p>`);
     }
 
     let sdksHtml = "<h2>SDKs</h2>";
@@ -374,17 +640,24 @@ pages.detail = () => {
       if (s.health) sdksHtml += `<p>Health: <span class="badge ${s.health.code === "ok" || !s.health.code ? "ok" : "warn"}">${esc(s.health.message || s.health.code || "ok")}</span></p>`;
       if ((s.mounts || []).length) {
         sdksHtml += `<table><thead><tr><th>Mount plug</th><th>Host source</th><th>Target</th></tr></thead><tbody>` +
-          s.mounts.map((m) => `<tr><td>${esc(m.plug.plug)}</td><td class="folder">${esc(m.hostSource || m.workshopSource || "—")}</td><td class="folder">${esc(m.workshopTarget)}</td></tr>`).join("") +
+          s.mounts.map((m) => {
+            const src = m.hostSource || m.workshopSource || "—";
+            return `<tr><td>${esc(m.plug.plug)}</td><td class="folder" title="${esc(src)}">${esc(src)}</td><td class="folder" title="${esc(m.workshopTarget)}">${esc(m.workshopTarget)}</td></tr>`;
+          }).join("") +
           `</tbody></table>`;
       }
       if ((s.tunnels || []).length) {
         sdksHtml += `<table><thead><tr><th>Tunnel</th><th>From</th><th>To</th></tr></thead><tbody>` +
-          s.tunnels.map((t) => `<tr><td>${esc(t.plug.plug)}</td><td>${esc(t.from.protocol)}://${esc(t.from.host || "")}${t.from.port ? ":" + t.from.port : ""}${esc(t.from.path || "")}</td><td>${esc(t.to.protocol)}://${esc(t.to.host || "")}${t.to.port ? ":" + t.to.port : ""}${esc(t.to.path || "")}</td></tr>`).join("") +
+          s.tunnels.map((t) => {
+            const from = `${t.from.protocol}://${t.from.host || ""}${t.from.port ? ":" + t.from.port : ""}${t.from.path || ""}`;
+            const to = `${t.to.protocol}://${t.to.host || ""}${t.to.port ? ":" + t.to.port : ""}${t.to.path || ""}`;
+            return `<tr><td>${esc(t.plug.plug)}</td><td class="folder" title="${esc(from)}">${esc(from)}</td><td class="folder" title="${esc(to)}">${esc(to)}</td></tr>`;
+          }).join("") +
           `</tbody></table>`;
       }
       sdksHtml += `</div>`;
     }
-    $("#sdks-section").innerHTML = sdksHtml;
+    setHTML($("#sdks-section"), sdksHtml);
 
     if (data.definition) {
       $("#definition-section").classList.remove("hidden");
@@ -399,9 +672,9 @@ pages.detail = () => {
       const data = await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/devices`);
       const devs = data.devices || [];
       if (!devs.length) {
-        listEl.innerHTML = `<p class="muted">No passthrough devices configured.</p>`;
+        setHTML(listEl, `<p class="muted">No passthrough devices configured.</p>`);
       } else {
-        listEl.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Device</th><th>Type</th><th>Match / source</th><th>Boot</th><th></th></tr></thead><tbody>` +
+        setHTML(listEl, `<div class="table-wrap"><table><thead><tr><th>Device</th><th>Type</th><th>Match / source</th><th>Boot</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>` +
           devs.map((d) => {
             const a = d.attrs || {};
             const match = a.source || [a.subsystem && "subsystem:" + a.subsystem, a.vendorid && "vendor:" + a.vendorid, a.productid && "product:" + a.productid].filter(Boolean).join(" ") || "—";
@@ -411,32 +684,46 @@ pages.detail = () => {
             let buttons = "";
             if (d.passthrough && !d.bootSafe) buttons += `<button class="secondary" data-safe="${esc(d.name)}">Make boot-safe</button> `;
             if (d.passthrough) buttons += `<button class="danger" data-detach="${esc(d.name)}">Detach</button>`;
-            return `<tr><td><code>${esc(d.name)}</code></td><td>${esc(a.type || "?")}</td><td class="folder">${esc(match)}</td><td>${safety}</td><td>${buttons}</td></tr>`;
-          }).join("") + `</tbody></table></div>`;
+            return `<tr><td><code>${esc(d.name)}</code></td><td>${esc(a.type || "?")}</td><td class="folder" title="${esc(match)}">${esc(match)}</td><td>${safety}</td><td>${buttons}</td></tr>`;
+          }).join("") + `</tbody></table></div>`);
       }
       const serials = data.serials || [];
       if (!serials.length) {
-        serialsEl.innerHTML = `<p class="muted">No serial devices currently plugged into the host (ttyUSB / ttyACM).</p>`;
+        setHTML(serialsEl, `<p class="muted">No serial devices currently plugged into the host (ttyUSB / ttyACM).</p>`);
       } else {
-        serialsEl.innerHTML = serials.map((s) => `
+        setHTML(serialsEl, serials.map((s) => `
           <div class="sdk-result">
             <code>${esc(s.path)}</code>
             <span class="muted">${esc(s.model || "")}${s.vendorId ? " (" + esc(s.vendorId) + ":" + esc(s.productId) + ")" : ""}</span>
             ${s.byId ? `<span class="muted" title="${esc(s.byId)}">by-id</span>` : ""}
             <span class="spacer"></span>
             <button class="primary" data-attach="${esc(s.path)}">Attach</button>
-          </div>`).join("");
+          </div>`).join(""));
       }
     } catch (err) {
-      listEl.innerHTML = `<div class="banner warn">${esc(err.message)}</div>`;
-      serialsEl.innerHTML = "";
+      setHTML(listEl, `<div class="banner warn">${esc(err.message)}</div>`);
+      setHTML(serialsEl, "");
     }
   };
 
   $("#devices-section").addEventListener("click", async (e) => {
+    if (devicesBusy) return;
     const attach = e.target.closest("[data-attach]");
     const detach = e.target.closest("[data-detach]");
     const safe = e.target.closest("[data-safe]");
+    const btn = attach || detach || safe;
+    if (!btn) return;
+    if (detach) {
+      const ok = await openModal({
+        title: "Detach device",
+        message: `Detach "${detach.dataset.detach}" from "${name}"?`,
+        confirmLabel: "Detach",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    devicesBusy = true;
+    btn.disabled = true;
     try {
       if (attach) {
         await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/devices/attach`, {
@@ -444,21 +731,20 @@ pages.detail = () => {
         });
         toast("Device attached (hotplug, boot-safe)", "ok");
       } else if (detach) {
-        if (!confirm(`Detach device "${detach.dataset.detach}"?`)) return;
         await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/devices/detach`, {
           method: "POST", body: JSON.stringify({ device: detach.dataset.detach }),
         });
         toast("Device detached", "ok");
-      } else if (safe) {
+      } else {
         await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/devices/make-safe`, {
           method: "POST", body: JSON.stringify({ device: safe.dataset.safe }),
         });
         toast("Device is now boot-safe", "ok");
-      } else return;
+      }
       loadDevices();
     } catch (err) {
       toast(err.message, "error");
-    }
+    } finally { devicesBusy = false; btn.disabled = false; }
   });
 
   load();
@@ -470,13 +756,13 @@ pages.spawn = () => {
   const selected = [];
   const renderSelected = () => {
     const el = $("#sdk-selected");
-    if (!selected.length) { el.innerHTML = `<p class="muted">No SDKs selected yet.</p>`; return; }
-    el.innerHTML = selected.map((s, i) => `
+    if (!selected.length) { setHTML(el, `<p class="muted">No SDKs selected yet.</p>`); return; }
+    setHTML(el, selected.map((s, i) => `
       <div class="sdk-selected-item">
         <span class="chip ${s.name === "opencode" ? "oc" : ""}">${esc(s.name)}</span>
-        <input placeholder="channel (default: latest/stable)" data-chan="${i}" value="${esc(s.channel || "")}">
+        <input placeholder="channel (default: latest/stable)" aria-label="Channel for ${esc(s.name)}" autocomplete="off" data-chan="${i}" value="${esc(s.channel || "")}">
         <button type="button" class="danger" data-rm="${i}">Remove</button>
-      </div>`).join("");
+      </div>`).join(""));
     el.querySelectorAll("[data-chan]").forEach((inp) => {
       inp.oninput = () => { selected[+inp.dataset.chan].channel = inp.value.trim(); };
     });
@@ -495,17 +781,18 @@ pages.spawn = () => {
   $("#sdk-search").oninput = () => {
     clearTimeout(searchTimer);
     const q = $("#sdk-search").value.trim();
-    if (!q) { $("#sdk-results").innerHTML = ""; return; }
+    if (!q) { setHTML($("#sdk-results"), ""); return; }
     searchTimer = setTimeout(async () => {
+      setHTML($("#sdk-results"), `<p class="muted">Searching…</p>`);
       try {
         const { sdks } = await api("/api/sdks/find?q=" + encodeURIComponent(q));
-        $("#sdk-results").innerHTML = (sdks || []).slice(0, 12).map((s) => `
+        setHTML($("#sdk-results"), (sdks || []).slice(0, 12).map((s) => `
           <div class="sdk-result">
             <strong>${esc(s.name)}</strong>
             <span class="muted">${esc(s.summary || "")}</span>
             <span class="spacer"></span>
             <button type="button" class="secondary" data-add="${esc(s.name)}">Add</button>
-          </div>`).join("") || `<p class="muted">No SDKs found.</p>`;
+          </div>`).join("") || `<p class="muted">No SDKs found.</p>`);
         document.querySelectorAll("[data-add]").forEach((btn) => {
           btn.onclick = () => addSdk(btn.dataset.add);
         });
@@ -524,32 +811,42 @@ pages.spawn = () => {
       centralConfig: $("#spawn-central").checked,
       latestOpencode: $("#spawn-latest").checked,
     };
-    $("#spawn-submit").disabled = true;
+    const submit = $("#spawn-submit");
+    submit.disabled = true;
+    submit.textContent = "Spawning…";
+    const restore = () => { submit.disabled = false; submit.textContent = "Spawn"; };
     try {
       const { jobId } = await api("/api/spawn", { method: "POST", body: JSON.stringify(req) });
       renderJobPanel($("#job-panel"), jobId, (job) => {
-        $("#spawn-submit").disabled = false;
+        restore();
         if (job.status === "done" && job.result) {
           toast("Workshop spawned", "ok");
+          const cmd = `cd "${req.path}" && workshop shell`;
           $("#job-panel").insertAdjacentHTML("beforeend",
             `<p><a class="button primary" href="/w/${esc(job.result.projectId)}/${esc(job.result.name)}">Open workshop</a></p>
-             <p class="muted">Shell access: <code>cd ${esc(req.path)} && workshop shell</code></p>`);
+             <p class="muted">Shell access: <code>${esc(cmd)}</code> ${copyBtn(cmd)}</p>`);
         }
       });
     } catch (err) {
       toast(err.message, "error");
-      $("#spawn-submit").disabled = false;
+      restore();
     }
   };
   renderSelected();
 };
 
 pages.config = () => {
+  let savedValue = null;
+  const dirty = () => savedValue !== null && $("#config-editor").value !== savedValue;
+  window.addEventListener("beforeunload", (e) => {
+    if (dirty()) { e.preventDefault(); e.returnValue = ""; }
+  });
   const load = async () => {
     try {
       const data = await api("/api/opencode/config");
       $("#config-path").textContent = data.path;
       $("#config-editor").value = data.config;
+      savedValue = data.config;
       $("#config-meta").textContent =
         (data.exists ? "Existing config loaded." : "No config yet — a starter template is shown.") +
         (data.latest ? ` Latest opencode on npm: ${data.latest}.` : "");
@@ -557,6 +854,9 @@ pages.config = () => {
     } catch (err) { toast(err.message, "error"); }
   };
   $("#config-save").onclick = async () => {
+    const btn = $("#config-save");
+    btn.disabled = true;
+    btn.textContent = "Saving…";
     try {
       await api("/api/opencode/config", { method: "PUT", body: JSON.stringify({ config: $("#config-editor").value }) });
       $("#config-error").classList.add("hidden");
@@ -565,20 +865,54 @@ pages.config = () => {
     } catch (err) {
       $("#config-error").textContent = err.message;
       $("#config-error").classList.remove("hidden");
-    }
+    } finally { btn.disabled = false; btn.textContent = "Save"; }
   };
-  $("#config-reload").onclick = load;
+  $("#config-reload").onclick = async () => {
+    if (dirty()) {
+      const ok = await openModal({
+        title: "Discard unsaved changes?",
+        message: "The editor has unsaved edits. Reloading replaces them with the stored config.",
+        confirmLabel: "Discard and reload",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    load();
+  };
   $("#config-apply-all").onclick = async () => {
-    if (!confirm("Mount this config into ALL workshops with the opencode SDK? Running workshops are briefly stopped and restarted.")) return;
+    const ok = await openModal({
+      title: "Apply config to all workshops",
+      message: "Mount this config into every workshop with the opencode SDK. Running workshops are briefly stopped and restarted.",
+      confirmLabel: "Apply to all",
+      danger: true,
+    });
+    if (!ok) return;
+    const btn = $("#config-apply-all");
+    btn.disabled = true;
     try {
       const { jobId } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ all: true }) });
       renderJobPanel($("#job-panel"), jobId);
     } catch (err) { toast(err.message, "error"); }
+    finally { btn.disabled = false; }
   };
   load();
 };
 
 pages.settings = () => {
+  let baseline = null;
+  const fields = () => ({
+    "refresh-interval": $("#set-refresh").value,
+    "git-enabled": String($("#set-git").checked),
+    "lxd-enabled": String($("#set-lxd").checked),
+    "user": $("#set-user").value,
+    "opencode-config-dir": $("#set-ocdir").value,
+    "spawn-root": $("#set-spawnroot").value,
+    "auth-token": $("#set-token").value,
+  });
+  const dirty = () => baseline !== null && JSON.stringify(fields()) !== baseline;
+  window.addEventListener("beforeunload", (e) => {
+    if (dirty()) { e.preventDefault(); e.returnValue = ""; }
+  });
   const load = async () => {
     try {
       const { settings } = await api("/api/settings");
@@ -588,10 +922,12 @@ pages.settings = () => {
       $("#set-user").value = settings.user;
       $("#set-ocdir").value = settings.opencodeConfigDir;
       $("#set-spawnroot").value = settings.spawnRoot;
+      $("#set-token").value = "";
       $("#set-token").placeholder = settings.authTokenSet ? "set (enter to replace)" : "not set";
-      $("#readonly-info").innerHTML =
+      baseline = JSON.stringify(fields());
+      setHTML($("#readonly-info"),
         `Port: <code>${esc(settings.port)}</code> · workshopd socket: <code>${esc(settings.workshopSocket)}</code> · LXD socket: <code>${esc(settings.lxdSocket)}</code><br>` +
-        (settings.inSnap ? "Running as a snap." : "Running outside a snap (env vars WS_* apply; saving is disabled).");
+        (settings.inSnap ? "Running as a snap." : "Running outside a snap (env vars WS_* apply; saving is disabled)."));
     } catch (err) { toast(err.message, "error"); }
   };
   $("#settings-form").onsubmit = async (ev) => {
@@ -605,16 +941,54 @@ pages.settings = () => {
       "spawn-root": $("#set-spawnroot").value.trim(),
     };
     if ($("#set-token").value) body["auth-token"] = $("#set-token").value;
+    const btn = ev.submitter || $('#settings-form button[type="submit"]');
+    if (btn) { btn.disabled = true; btn.textContent = "Saving…"; }
     try {
       await api("/api/settings", { method: "PUT", body: JSON.stringify(body) });
-      toast("Saved. Restart to apply: sudo snap restart workshop-spawner", "ok");
+      $("#set-token").value = "";
+      $("#set-token").placeholder = "set (enter to replace)";
+      baseline = JSON.stringify(fields());
+      toast("Saved. Restart to apply: sudo snap restart workshop-spawner", "ok", {
+        label: "Copy command",
+        fn: () => navigator.clipboard.writeText("sudo snap restart workshop-spawner")
+          .then(() => toast("Copied", "ok")),
+      });
     } catch (err) { toast(err.message, "error"); }
+    finally { if (btn) { btn.disabled = false; btn.textContent = "Save"; } }
   };
   load();
 };
 
 const page = document.body.dataset.page;
+const themeToggle = $("#theme-toggle");
+const setTheme = (t, persist) => {
+  document.documentElement.dataset.theme = t;
+  if (persist) localStorage.setItem("ws_theme", t);
+  const label = t === "dark" ? "Switch to light theme" : "Switch to dark theme";
+  themeToggle.setAttribute("aria-label", label);
+  themeToggle.title = label;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = t === "dark" ? "#0f172a" : "#f7f7f7";
+};
+setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light", false);
+themeToggle.onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark", true);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
+  if (!localStorage.getItem("ws_theme")) setTheme(e.matches ? "dark" : "light", false);
+});
+const pageTitles = { inventory: "Workshops", spawn: "Spawn a workshop", config: "opencode config", settings: "Settings" };
+const pageTitle = page === "detail" ? (document.body.dataset.name || "Workshop") : pageTitles[page];
+if (pageTitle) document.title = pageTitle + " · Workshop Spawner";
 document.querySelectorAll("nav a").forEach((a) => {
-  if (a.dataset.nav === page) a.classList.add("active");
+  const active = a.dataset.nav === page;
+  a.classList.toggle("active", active);
+  if (active) a.setAttribute("aria-current", "page");
+  else a.removeAttribute("aria-current");
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = document.activeElement && document.activeElement.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  const s = $("#search");
+  if (s) { e.preventDefault(); s.focus(); }
 });
 if (pages[page]) pages[page]();

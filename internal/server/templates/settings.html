@@ -5,24 +5,24 @@
   <section class="panel">
     <h2>Runtime</h2>
     <label>Refresh interval (e.g. 5s, 30s)
-      <input name="refresh-interval" id="set-refresh">
+      <input name="refresh-interval" id="set-refresh" autocomplete="off">
     </label>
     <label class="check"><input type="checkbox" name="git-enabled" id="set-git"> Git enrichment</label>
     <label class="check"><input type="checkbox" name="lxd-enabled" id="set-lxd"> LXD statistics and orphan detection</label>
     <label>Auth token (empty = no authentication)
-      <input name="auth-token" id="set-token" type="password" placeholder="unchanged">
+      <input name="auth-token" id="set-token" type="password" autocomplete="off" placeholder="unchanged">
     </label>
   </section>
   <section class="panel">
     <h2>Paths and user</h2>
     <label>System user (owns spawned files and central config)
-      <input name="user" id="set-user">
+      <input name="user" id="set-user" autocomplete="off">
     </label>
     <label>Central opencode config directory
-      <input name="opencode-config-dir" id="set-ocdir">
+      <input name="opencode-config-dir" id="set-ocdir" autocomplete="off">
     </label>
     <label>Spawn root (allowlist for new project folders)
-      <input name="spawn-root" id="set-spawnroot">
+      <input name="spawn-root" id="set-spawnroot" autocomplete="off">
     </label>
   </section>
   <section class="panel">

@@ -9,13 +9,12 @@
 </p>
 <p id="config-meta" class="muted"></p>
 <div id="config-error" class="banner error hidden"></div>
-<textarea id="config-editor" spellcheck="false" rows="24"></textarea>
+<textarea id="config-editor" aria-label="opencode configuration JSON" spellcheck="false" rows="24"></textarea>
 <div class="toolbar">
   <button id="config-save" class="primary">Save</button>
   <button id="config-reload" class="secondary">Reload</button>
   <span class="spacer"></span>
   <button id="config-apply-all" class="secondary">Apply to all workshops</button>
 </div>
-<div id="job-panel" class="panel hidden"></div>
-<div id="apply-results"></div>
+<div id="job-panel" class="panel hidden" aria-live="polite"></div>
 {{end}}

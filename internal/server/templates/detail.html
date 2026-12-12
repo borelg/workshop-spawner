@@ -1,9 +1,9 @@
 {{define "content"}}
 <p><a href="/">&larr; Back to inventory</a></p>
-<div id="detail-header"></div>
+<div id="detail-header"><p class="muted">Loading workshop…</p></div>
 <div id="detail-actions" class="toolbar"></div>
-<div id="change-panel" class="panel hidden"></div>
-<div id="job-panel" class="panel hidden"></div>
+<div id="change-panel" class="panel hidden" aria-live="polite"></div>
+<div id="job-panel" class="panel hidden" aria-live="polite"></div>
 <div class="grid">
   <section id="info-section" class="panel"></section>
   <section id="oc-section" class="panel"></section>
@@ -16,7 +16,7 @@
     appear inside automatically when connected. Plain char devices without major/minor block
     boot when absent — use <strong>Make boot-safe</strong> to fix them.
   </p>
-  <div id="devices-list"></div>
+  <div id="devices-list"><p class="muted">Loading devices…</p></div>
   <h3>Host serial devices</h3>
   <div id="serials-list"></div>
 </section>

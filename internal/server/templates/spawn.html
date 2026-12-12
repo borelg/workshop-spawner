@@ -4,20 +4,24 @@
   <section class="panel">
     <h2>1. Project</h2>
     <label>Project folder (absolute path)
-      <input name="path" id="spawn-path" required placeholder="/home/you/projects/my-app">
+      <input name="path" id="spawn-path" required autocomplete="off" placeholder="/home/you/projects/my-app">
     </label>
     <label>Workshop name
-      <input name="name" id="spawn-name" required pattern="[a-z0-9][a-z0-9-]*" placeholder="dev">
+      <input name="name" id="spawn-name" required autocomplete="off" pattern="[a-z0-9][a-z0-9-]*" title="Lowercase letters, digits and dashes, starting with a letter or digit" placeholder="dev">
     </label>
     <label>Base
-      <input name="base" id="spawn-base" value="ubuntu@24.04">
+      <input name="base" id="spawn-base" autocomplete="off" list="base-options" value="ubuntu@24.04">
+      <datalist id="base-options">
+        <option value="ubuntu@24.04"></option>
+        <option value="ubuntu@22.04"></option>
+      </datalist>
     </label>
     <label class="check"><input type="checkbox" name="overwrite" id="spawn-overwrite"> Overwrite existing definition</label>
   </section>
   <section class="panel">
     <h2>2. SDKs</h2>
     <div class="toolbar">
-      <input id="sdk-search" type="search" placeholder="Search the SDK Store (e.g. opencode, go, node)...">
+      <input id="sdk-search" type="search" aria-label="Search the SDK Store" placeholder="Search the SDK Store (e.g. opencode, go, node)…">
       <button type="button" id="sdk-add-opencode" class="secondary">+ opencode</button>
     </div>
     <div id="sdk-results"></div>
@@ -31,5 +35,5 @@
   </section>
   <button type="submit" class="primary" id="spawn-submit">Spawn</button>
 </form>
-<div id="job-panel" class="panel hidden"></div>
+<div id="job-panel" class="panel hidden" aria-live="polite"></div>
 {{end}}

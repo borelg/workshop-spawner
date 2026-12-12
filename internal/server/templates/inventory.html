@@ -1,7 +1,8 @@
 {{define "content"}}
+<h1>Workshops</h1>
 <div class="toolbar">
-  <input id="search" type="search" placeholder="Search name or folder...">
-  <select id="status-filter">
+  <input id="search" type="search" aria-label="Search workshops by name or folder" placeholder="Search name or folder…">
+  <select id="status-filter" aria-label="Filter by status">
     <option value="">All statuses</option>
     <option value="Ready">Ready</option>
     <option value="Stopped">Stopped</option>
@@ -19,14 +20,18 @@
   <button id="refresh-now" class="link">Refresh now</button>
 </div>
 <div class="table-wrap">
-<table id="workshops">
+<table id="workshops" aria-label="Workshops">
   <thead>
     <tr>
       <th>Workshop</th><th>Project folder</th><th>Status</th><th>SDKs</th>
       <th>opencode</th><th>Git</th><th>Resources</th><th>Last used</th>
     </tr>
   </thead>
-  <tbody></tbody>
+  <tbody>
+    <tr><td colspan="8"><span class="sr-only">Loading workshops…</span><div class="skeleton" style="width:70%"></div></td></tr>
+    <tr><td colspan="8"><div class="skeleton" style="width:55%"></div></td></tr>
+    <tr><td colspan="8"><div class="skeleton" style="width:62%"></div></td></tr>
+  </tbody>
 </table>
 </div>
 <div id="empty" class="empty hidden">No workshops found. Create one with the Spawn wizard.</div>
@@ -35,5 +40,5 @@
   <p class="muted">LXD instances that look like workshops but have no registered project folder.</p>
   <ul id="orphans"></ul>
 </section>
-<div id="job-panel" class="panel hidden"></div>
+<div id="job-panel" class="panel hidden" aria-live="polite"></div>
 {{end}}
