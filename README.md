@@ -3,48 +3,48 @@
 **Every workshop on your machine. One dashboard.**
 
 Workshop Spawner is a local web dashboard for [Canonical Workshop](https://snapcraft.io/workshop)
-environments. It shows every workshop you have ever created, which project folder it belongs to,
-and what state it is in — and lets you act on it without touching a terminal: spawn new workshops,
-start/stop/remove them, open a shell inside any of them with one click, and keep opencode
-configured and up to date everywhere.
+environments. It shows every workshop you have created, which project folder it belongs to,
+and what state it is in. Then it lets you act on it without touching a terminal: spawn new
+workshops, start/stop/remove them, open a shell inside any of them with one click, and keep
+opencode configured and up to date everywhere.
 
-No more hunting through folders to remember which workshop lives where.
+![Workshop Spawner inventory](docs/screenshots/inventory-dark.png)
+
+*Demo data. The dashboard runs on your machine, binds to 127.0.0.1 only, and needs no account.*
+
+If you have more than two or three workshops, you have probably lost track of one. Spawner
+keeps the list current: status, git branch, SDKs, resource usage, and which folders no longer
+exist. Orphaned instances get flagged instead of silently wasting disk.
 
 ## What you get
 
 - **Inventory** — every workshop with its project folder, status, base, SDKs, git branch,
-  CPU/RAM/disk usage and last-used time. Orphaned instances (workshops whose project folder
-  is gone) are flagged instead of silently wasting disk.
+  CPU/RAM usage and last-used time. The status tiles at the top double as filters.
 - **One-click terminal** — opens your terminal emulator already inside the workshop,
   in the right project folder. No `cd`, no `workshop shell` typing.
+- **Spawn wizard** — pick a folder, a name, a base and SDKs from the SDK Store. Spawner writes
+  `workshop.yaml`, launches it, mounts your central opencode config and upgrades opencode to
+  the latest release. One form, done.
+- **Full lifecycle control** — start, stop, launch, refresh, restore, remove, with live task
+  progress and abort.
 - **Device passthrough** — attach host serial devices (ESP32, Arduino, any ttyUSB/ttyACM)
-  from the workshop's detail page as boot-safe hotplug devices: the workshop starts even
-  when the device is unplugged, and it appears inside automatically when connected.
-  Existing required char devices that block boot can be fixed with one click.
-- **Full lifecycle control** — start, stop, launch, refresh, restore, remove, with live
-  task progress and abort.
-- **Spawn wizard** — pick a folder, a name, a base and SDKs from the SDK Store;
-  Workshop Spawner writes `workshop.yaml`, launches it, mounts your central opencode
-  config and upgrades opencode to the latest release. One form, done.
+  as boot-safe hotplug devices: the workshop starts even when the device is unplugged, and it
+  appears inside automatically when connected.
 - **Centralized opencode config** — one `opencode.json` on the host, edited in the browser
-  (API keys masked), mounted into every workshop's `~/.config/opencode`. Edit once,
-  applies everywhere instantly. Mounting into a workshop briefly stops and restarts it.
+  with API keys masked, mounted into every workshop. Edit once, applies everywhere.
 - **opencode freshness** — installed version vs. the latest on npm, per workshop or in bulk,
   upgraded in place.
 
-## Requirements
-
-- Ubuntu (or WSL) host with [Workshop](https://ubuntu.com/workshop) and LXD installed:
-  ```sh
-  sudo snap install lxd --channel=6/stable
-  sudo snap install workshop --classic
-  ```
-- [snapcraft](https://snapcraft.io/snapcraft) to build the package:
-  ```sh
-  sudo snap install snapcraft --classic
-  ```
-
 ## Quick start
+
+You need Ubuntu (or WSL) with [Workshop](https://ubuntu.com/workshop) and LXD:
+
+```sh
+sudo snap install lxd --channel=6/stable
+sudo snap install workshop --classic
+```
+
+Build and install Spawner (requires [snapcraft](https://snapcraft.io/snapcraft)):
 
 ```sh
 git clone https://github.com/borelg/workshop-spawner.git
@@ -55,24 +55,45 @@ sudo snap set workshop-spawner user=$USER
 sudo snap restart workshop-spawner
 ```
 
-Open **http://127.0.0.1:8484** — your workshops are already there.
+Open **http://127.0.0.1:8484**. Your workshops are already there.
 
-> `user` matters: it tells the daemon which account owns your workshops, spawned files
-> and central config. Without it the dashboard sees root's (empty) workshop list.
+> `user` matters: it tells the daemon which account owns your workshops, spawned files and
+> central config. Without it the dashboard sees root's (empty) workshop list.
 
 ## Your first five minutes
 
 1. **Inventory** — check that all your workshops appear with the right folders.
    Missing git info? Hover the `git?` badge for the exact reason.
-2. **Open terminal** — click it on any workshop row. A terminal opens inside the
-   workshop, in the project folder.
-3. **Centralize your opencode config** — open *opencode Config*, paste your
-   `opencode.json` (providers, models, keys), save, then *Apply to all workshops*.
-   Keys are stored `0600` and never shown back in full.
+2. **Open terminal** — click it on any workshop row. A terminal opens inside the workshop,
+   in the project folder.
+3. **Centralize your opencode config** — open *opencode Config*, paste your `opencode.json`
+   (providers, models, keys), save, then *Apply to all workshops*. Keys are stored `0600`
+   and never shown back in full.
 4. **Spawn** — click *Spawn workshop*, choose a folder and SDKs, submit.
    Watch the job steps: prepare → register → launch → config → opencode.
 5. **Update opencode** — the inventory flags outdated versions; use *Update all opencode*
    or per-workshop *Update opencode* on the detail page.
+
+## A closer look
+
+The detail page holds everything about one workshop: lifecycle actions, resource stats,
+SDK mounts and tunnels, and the devices panel. Removing a workshop asks you to type its
+name first.
+
+![Workshop detail page](docs/screenshots/detail-dark.png)
+
+The spawn wizard searches the SDK Store as you type. Selected SDKs accept a channel override.
+
+![Spawn wizard](docs/screenshots/spawn-dark.png)
+
+The central config editor masks API keys. Leave `********` in place to keep a stored value.
+
+![Central opencode config editor](docs/screenshots/config-light.png)
+
+Prefer light mode? The toggle in the header switches themes and remembers your choice;
+without a choice it follows your system setting.
+
+![Inventory in light theme](docs/screenshots/inventory-light.png)
 
 Removing a workshop deletes its environment but keeps the definition file, so it stays
 listed as *Not launched* and can be recreated with **Launch**. Delete the definition file
@@ -80,13 +101,12 @@ listed as *Not launched* and can be recreated with **Launch**. Delete the defini
 
 ### Serial devices (ESP32 & friends)
 
-On a workshop's detail page, the **Devices** panel lists passthrough devices and the
-serial devices currently plugged into the host. **Attach** adds a device as an LXD
-`unix-hotplug` device matched by USB vendor/product ID — boot-safe and hot-pluggable,
-owned by your user inside the workshop. If a device was added elsewhere as a plain
-`unix-char` device (which refuses to boot when unplugged), **Make boot-safe** converts
-it: to hotplug when the device is present, or to major/minor form when it is absent.
-**Detach** removes passthrough devices; workshop-managed mounts and tunnels are protected.
+On a workshop's detail page, the **Devices** panel lists passthrough devices and the serial
+devices currently plugged into the host. **Attach** adds a device as an LXD `unix-hotplug`
+device matched by USB vendor/product ID: boot-safe, hot-pluggable, owned by your user inside
+the workshop. If a device was added elsewhere as a plain `unix-char` device (which refuses
+to boot when unplugged), **Make boot-safe** converts it. **Detach** removes passthrough
+devices; workshop-managed mounts and tunnels are protected.
 
 ## Configuration
 
@@ -117,8 +137,7 @@ A single Go binary runs as a snapd service and talks to:
 - **LXD** (unix socket) — instance statistics, timestamps and orphan detection.
 - **your project folders** — git state and definition files.
 
-The UI is embedded (no external assets), binds to `127.0.0.1` only, and polls at the
-configured interval.
+The UI is embedded in the binary (no external assets) and polls at the configured interval.
 
 ## Security
 
@@ -148,6 +167,13 @@ and instance naming. Run it first if something looks off.
 The workshopd client lives in `internal/wsd` and implements the v0.9.x REST protocol
 (sync/async/error envelopes, changes, exec websockets) with a fake daemon for tests —
 if workshop's API evolves, that package is the only place to adjust.
+
+To regenerate the screenshots with demo data:
+
+```sh
+WS_DEMO=1 go test ./internal/server -run TestDemoScreenshots -v
+# serves http://127.0.0.1:8490 with seeded workshops; touch /tmp/ws-demo.stop to end
+```
 
 ## License
 

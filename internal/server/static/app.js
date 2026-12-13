@@ -207,6 +207,18 @@ function copyBtn(text) {
   return `<button class="copy" data-copy="${esc(text)}" title="Copy path">copy</button>`;
 }
 
+const termIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
+const boxIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>`;
+
+function setConn(ok, detail) {
+  const el = $("#conn");
+  if (!el) return;
+  el.classList.remove("hidden");
+  el.classList.toggle("ok", ok);
+  el.classList.toggle("err", !ok);
+  el.title = detail;
+}
+
 document.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-copy]");
   if (btn) navigator.clipboard.writeText(btn.dataset.copy).then(() => toast("Copied", "ok"));
@@ -326,6 +338,7 @@ pages.inventory = () => {
     } catch (err) {
       $("#daemon-error").textContent = err.message;
       $("#daemon-error").classList.remove("hidden");
+      setConn(false, "workshopd unreachable: " + err.message);
       if (!snapshot) {
         setHTML($("#workshops tbody"), `<tr><td colspan="8" class="muted">Could not load workshops. See the error above.</td></tr>`);
       }
@@ -350,7 +363,32 @@ pages.inventory = () => {
 
     const q = $("#search").value.toLowerCase();
     const filter = $("#status-filter").value;
-    const entries = (snapshot.entries || []).filter((e) => {
+    setConn(!snapshot.daemonError, snapshot.daemonError
+      ? "workshopd unreachable: " + snapshot.daemonError
+      : "workshopd " + (snapshot.daemonVersion || "?") + " · connected");
+
+    const all = snapshot.entries || [];
+    const counts = { "Running": 0, "Stopped": 0, "Not launched": 0 };
+    let outdated = 0;
+    for (const e of all) {
+      if (counts[e.status] !== undefined) counts[e.status]++;
+      if (e.opencode && e.opencode.installed && e.opencode.latest && !e.opencode.upToDate) outdated++;
+    }
+    const orphans = snapshot.orphans || [];
+    const attention = outdated + orphans.length;
+    const tile = (status, cls) => `
+      <button type="button" class="kpi" data-kpi="${esc(status)}" aria-pressed="${filter === status}" title="Filter: ${esc(status)}">
+        <span class="kpi-label"><span class="kpi-dot ${cls}"></span>${esc(status)}</span>
+        <span class="kpi-num">${counts[status]}</span>
+      </button>`;
+    setHTML($("#fleet"),
+      tile("Running", "running") + tile("Stopped", "stopped") + tile("Not launched", "other") +
+      `<div class="kpi static${attention ? " attention" : ""}" title="${outdated} outdated opencode · ${orphans.length} orphaned instances">
+        <span class="kpi-label"><span class="kpi-dot warn"></span>Attention</span>
+        <span class="kpi-num">${attention}</span>
+      </div>`);
+
+    const entries = all.filter((e) => {
       if (filter && e.status !== filter) return false;
       if (q && !(e.name.toLowerCase().includes(q) || e.projectPath.toLowerCase().includes(q))) return false;
       return true;
@@ -376,19 +414,24 @@ pages.inventory = () => {
       } else if (e.git && e.git.error) {
         git = `<span class="badge warn" title="${esc(e.git.error)}">git?</span>`;
       }
-      let res = "—";
+      let res = `<span class="muted">—</span>`;
       if (e.stats && e.running) {
-        res = `${fmtBytes(e.stats.memUsage)} · ${e.stats.cpuPercent.toFixed(0)}%`;
+        const cpu = Math.max(0, Math.min(100, e.stats.cpuPercent || 0));
+        const memPct = e.stats.memTotal ? Math.max(0, Math.min(100, (e.stats.memUsage / e.stats.memTotal) * 100)) : 0;
+        res = `<div class="meters">
+          <div class="meter"><span class="meter-label">CPU</span><span class="meter-track"><span class="meter-fill" style="transform:scaleX(${cpu / 100})"></span></span><span class="meter-val">${nf0.format(cpu)}%</span></div>
+          <div class="meter"><span class="meter-label">RAM</span><span class="meter-track"><span class="meter-fill" style="transform:scaleX(${memPct / 100})"></span></span><span class="meter-val">${fmtBytes(e.stats.memUsage)}</span></div>
+        </div>`;
       }
       return `<tr>
         <td><a href="/w/${esc(e.projectId)}/${esc(e.name)}"><strong>${esc(e.name)}</strong></a><br>
-          <button class="link shell-btn" data-terminal="${esc(e.projectId)}/${esc(e.name)}">Open terminal</button></td>
-        <td class="folder" title="${esc(e.projectPath)}">${esc(e.projectPath)} ${copyBtn(e.projectPath)}</td>
+          <button class="shell-btn" data-terminal="${esc(e.projectId)}/${esc(e.name)}">${termIcon}Terminal</button></td>
+        <td class="folder" title="${esc(e.projectPath)}"><div class="pathcell"><span>${esc(e.projectPath)}</span>${copyBtn(e.projectPath)}</div></td>
         <td>${statusBadge(e.status)}</td>
         <td>${sdkChips(e.sdks)}</td>
         <td>${oc}</td>
         <td>${git}</td>
-        <td class="muted">${res}</td>
+        <td>${res}</td>
         <td class="muted" title="${e.stats ? esc(absTime(e.stats.lastUsedAt)) : ""}">${e.stats ? relTime(e.stats.lastUsedAt) : "—"}</td>
       </tr>`;
     }).join(""));
@@ -397,16 +440,15 @@ pages.inventory = () => {
     emptyEl.classList.toggle("hidden", entries.length > 0);
     if (!entries.length) {
       if (snapshot.daemonError) {
-        setHTML(emptyEl, `Cannot reach workshopd. Check the error above, then run <code>sudo snap restart workshop-spawner</code>.`);
-      } else if (!(snapshot.entries || []).length) {
-        setHTML(emptyEl, `No workshops yet. <a href="/spawn">Spawn your first workshop</a>.`);
+        setHTML(emptyEl, `${boxIcon}<h2>Can't reach workshopd</h2><p>Check the error above, then run <code>sudo snap restart workshop-spawner</code>.</p>`);
+      } else if (!all.length) {
+        setHTML(emptyEl, `${boxIcon}<h2>No workshops yet</h2><p>Spawn your first environment: pick a folder, a base and SDKs — one form, done.</p><a class="button primary" href="/spawn">Spawn workshop</a>`);
       } else {
-        setHTML(emptyEl, `No workshops match. <a href="/spawn">Spawn a new one</a> or <button class="link" data-clear-filters>clear the search and filters</button>.`);
+        setHTML(emptyEl, `${boxIcon}<h2>No matches</h2><p>Nothing matches the current search and filters.</p><button class="secondary" data-clear-filters>Clear filters</button>`);
       }
     }
     $("#workshops").classList.toggle("hidden", entries.length === 0);
 
-    const orphans = snapshot.orphans || [];
     $("#orphans-section").classList.toggle("hidden", orphans.length === 0);
     setHTML($("#orphans"), orphans.map((o) =>
       `<li><code>${esc(o.instance)}</code> ${statusBadge(o.status)} <span class="muted" title="${esc(absTime(o.createdAt))}">created ${relTime(o.createdAt)}</span></li>`).join(""));
@@ -428,6 +470,14 @@ pages.inventory = () => {
   };
   $("#search").oninput = () => { syncURL(); render(); };
   $("#status-filter").onchange = () => { syncURL(); render(); };
+  $("#fleet").addEventListener("click", (e) => {
+    const kpi = e.target.closest("[data-kpi]");
+    if (!kpi) return;
+    const sel = $("#status-filter");
+    sel.value = sel.value === kpi.dataset.kpi ? "" : kpi.dataset.kpi;
+    syncURL();
+    render();
+  });
   $("#empty").addEventListener("click", (e) => {
     if (e.target.closest("[data-clear-filters]")) {
       $("#search").value = "";
@@ -495,8 +545,10 @@ pages.detail = () => {
       const data = await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}`);
       entry = data.entry;
       render(data);
+      setConn(true, "workshopd connected");
     } catch (err) {
       setHTML($("#detail-header"), `<div class="banner error">${esc(err.message)}</div>`);
+      setConn(false, "workshopd unreachable: " + err.message);
     }
   };
   document.addEventListener("visibilitychange", () => {
@@ -516,7 +568,7 @@ pages.detail = () => {
     else actions.push("launch");
     if (e.launched) actions.push("remove");
     setHTML($("#detail-actions"),
-      `<button class="secondary" data-terminal="${esc(pid)}/${esc(name)}">Open terminal</button>` +
+      `<button class="secondary" data-terminal="${esc(pid)}/${esc(name)}">${termIcon}Open terminal</button>` +
       actions.map((a) =>
         `<button data-action="${a}" class="${a === "remove" ? "danger" : a === "stop" ? "secondary" : "primary"}">${a[0].toUpperCase() + a.slice(1)}</button>`).join(""));
     document.querySelectorAll("[data-action]").forEach((btn) => {
