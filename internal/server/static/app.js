@@ -29,8 +29,8 @@ function setHTML(el, html) {
 }
 
 function csrf() {
-  const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
-  return m ? m[1] : "";
+  const m = document.querySelector('meta[name="csrf-token"]');
+  return m ? m.content : "";
 }
 
 async function api(path, opts = {}) {

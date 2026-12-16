@@ -125,6 +125,11 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 	if mutate != nil {
 		mutate(&cfg)
 	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Port = ln.Addr().(*net.TCPAddr).Port
 	store := oc.NewStore(cfg.OpencodeConfigDir, cfg.UID, cfg.GID)
 	ocm := oc.NewManager(client, store, oc.NewNpm(cfg.NPMRegistry, time.Hour))
 	lxd, fl := newFakeLXD(t)
@@ -141,7 +146,9 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hs := httptest.NewServer(srv.Handler())
+	hs := httptest.NewUnstartedServer(srv.Handler())
+	hs.Listener = ln
+	hs.Start()
 	t.Cleanup(hs.Close)
 	env := &testEnv{http: hs, fd: fd, client: client, cfg: cfg, lxd: fl}
 	req, _ := http.NewRequest("GET", hs.URL+"/", nil)
@@ -824,5 +831,170 @@ func TestSettingsAPI(t *testing.T) {
 	rsp, _ = env.do(t, "PUT", "/api/settings", `{"port":"9999"}`, false)
 	if rsp.StatusCode != 400 {
 		t.Fatalf("port should not be editable via API: %d", rsp.StatusCode)
+	}
+}
+
+func TestHostHeaderRejected(t *testing.T) {
+	env := newTestEnv(t, func(c *config.Config) { c.AuthToken = "secret" })
+	hosts := []string{
+		"evil.com",
+		"127.0.0.1.evil.com",
+		"localhost.evil.com",
+		fmt.Sprintf("127.0.0.1:%d", env.cfg.Port+1),
+	}
+	for _, host := range hosts {
+		for _, path := range []string{"/api/snapshot", "/healthz", "/"} {
+			req, _ := http.NewRequest("GET", env.http.URL+path, nil)
+			req.Host = host
+			rsp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rsp.Body.Close()
+			if rsp.StatusCode != http.StatusForbidden {
+				t.Fatalf("Host %s path %s: got %d, want 403 before auth", host, path, rsp.StatusCode)
+			}
+		}
+	}
+}
+
+func TestLoopbackHostsAccepted(t *testing.T) {
+	env := newTestEnv(t, nil)
+	port := fmt.Sprint(env.cfg.Port)
+	for _, host := range []string{
+		"127.0.0.1:" + port,
+		"localhost:" + port,
+		"[::1]:" + port,
+		"127.0.0.1",
+		"localhost",
+	} {
+		req, _ := http.NewRequest("GET", env.http.URL+"/healthz", nil)
+		req.Host = host
+		rsp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rsp.Body.Close()
+		if rsp.StatusCode != http.StatusOK {
+			t.Fatalf("Host %s: got %d, want 200", host, rsp.StatusCode)
+		}
+	}
+}
+
+func TestOriginExactMatch(t *testing.T) {
+	env := newTestEnv(t, func(c *config.Config) { c.AuthToken = "secret" })
+	port := fmt.Sprint(env.cfg.Port)
+	post := func(host, origin string) int {
+		t.Helper()
+		req, _ := http.NewRequest("POST", env.http.URL+"/api/refresh", strings.NewReader("{}"))
+		if host != "" {
+			req.Host = host
+		}
+		req.Header.Set("Authorization", "Bearer secret")
+		req.Header.Set("X-CSRF-Token", env.csrf)
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rsp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rsp.Body.Close()
+		return rsp.StatusCode
+	}
+	for _, origin := range []string{
+		"http://evil.com",
+		"http://127.0.0.1:9999",
+		"http://localhost:" + port,
+	} {
+		if code := post("", origin); code != http.StatusForbidden {
+			t.Fatalf("Origin %s: got %d, want 403", origin, code)
+		}
+	}
+	if code := post("evil.com", "http://evil.com"); code != http.StatusForbidden {
+		t.Fatalf("rebound Host+Origin with valid credentials: got %d, want 403", code)
+	}
+	if code := post("", env.http.URL); code != http.StatusOK {
+		t.Fatalf("loopback Origin: got %d, want 200", code)
+	}
+	if code := post("localhost:"+port, "http://localhost:"+port); code != http.StatusOK {
+		t.Fatalf("localhost Host+Origin: got %d, want 200", code)
+	}
+	if code := post("", ""); code != http.StatusOK {
+		t.Fatalf("absent Origin (CLI client): got %d, want 200", code)
+	}
+}
+
+func TestQueryTokenRejected(t *testing.T) {
+	env := newTestEnv(t, func(c *config.Config) { c.AuthToken = "secret" })
+	rsp, err := http.Get(env.http.URL + "/api/snapshot?token=secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsp.Body.Close()
+	if rsp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("query token: got %d, want 401", rsp.StatusCode)
+	}
+	rsp, _ = env.do(t, "GET", "/api/snapshot", "", true)
+	if rsp.StatusCode != http.StatusOK {
+		t.Fatalf("bearer token: got %d, want 200", rsp.StatusCode)
+	}
+}
+
+func TestCSRFCookieFlags(t *testing.T) {
+	env := newTestEnv(t, nil)
+	rsp, err := http.Get(env.http.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rsp.Body.Close()
+	var cookie *http.Cookie
+	for _, c := range rsp.Cookies() {
+		if c.Name == "csrf_token" {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("no csrf cookie set")
+	}
+	if !cookie.HttpOnly {
+		t.Fatal("csrf cookie must be HttpOnly")
+	}
+	if cookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("csrf cookie SameSite: got %v, want Strict", cookie.SameSite)
+	}
+	if cookie.Path != "/" {
+		t.Fatalf("csrf cookie Path: got %q, want /", cookie.Path)
+	}
+}
+
+func TestCSRFMetaTag(t *testing.T) {
+	env := newTestEnv(t, nil)
+	rsp, err := http.Get(env.http.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(rsp.Body)
+	rsp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf(`<meta name="csrf-token" content="%s">`, env.csrf)
+	if !strings.Contains(string(body), want) {
+		t.Fatalf("page missing csrf meta tag %q", want)
+	}
+}
+
+func TestCSRFTokenMismatch(t *testing.T) {
+	env := newTestEnv(t, nil)
+	req, _ := http.NewRequest("POST", env.http.URL+"/api/refresh", strings.NewReader("{}"))
+	req.Header.Set("X-CSRF-Token", "wrong-token")
+	rsp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsp.Body.Close()
+	if rsp.StatusCode != http.StatusForbidden {
+		t.Fatalf("wrong CSRF token: got %d, want 403", rsp.StatusCode)
 	}
 }

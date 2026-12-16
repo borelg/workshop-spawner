@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,9 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -111,26 +114,25 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 
+		if !s.hostAllowed(r.Host) {
+			writeError(w, http.StatusForbidden, "host not allowed")
+			return
+		}
+
 		if s.Cfg.AuthToken != "" && r.URL.Path != "/healthz" {
-			token := r.Header.Get("Authorization")
-			token = strings.TrimPrefix(token, "Bearer ")
-			if token == "" {
-				token = r.URL.Query().Get("token")
-			}
-			if token != s.Cfg.AuthToken {
+			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if subtle.ConstantTimeCompare([]byte(token), []byte(s.Cfg.AuthToken)) != 1 {
 				writeError(w, http.StatusUnauthorized, "authentication required")
 				return
 			}
 		}
 
 		if r.Method == "POST" || r.Method == "PUT" || r.Method == "DELETE" {
-			if origin := r.Header.Get("Origin"); origin != "" {
-				if !strings.HasSuffix(origin, "://"+r.Host) {
-					writeError(w, http.StatusForbidden, "cross-origin request rejected")
-					return
-				}
+			if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
+				writeError(w, http.StatusForbidden, "cross-origin request rejected")
+				return
 			}
-			if r.Header.Get("X-CSRF-Token") != s.csrf {
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-CSRF-Token")), []byte(s.csrf)) != 1 {
 				writeError(w, http.StatusForbidden, "missing or invalid CSRF token")
 				return
 			}
@@ -143,16 +145,33 @@ func (s *Server) secure(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) hostAllowed(host string) bool {
+	hostname, port, err := net.SplitHostPort(host)
+	if err != nil {
+		hostname, port = host, ""
+	}
+	if strings.HasPrefix(hostname, "[") && strings.HasSuffix(hostname, "]") {
+		hostname = hostname[1 : len(hostname)-1]
+	}
+	switch strings.ToLower(hostname) {
+	case "127.0.0.1", "localhost", "::1":
+	default:
+		return false
+	}
+	return port == "" || port == strconv.Itoa(s.Cfg.Port)
+}
+
 func (s *Server) page(name string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{
-			Name: "csrf_token", Value: s.csrf, Path: "/", SameSite: http.SameSiteStrictMode,
+			Name: "csrf_token", Value: s.csrf, Path: "/", SameSite: http.SameSiteStrictMode, HttpOnly: true,
 		})
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		data := map[string]any{
 			"Page": name,
 			"PID":  r.PathValue("pid"),
 			"Name": r.PathValue("name"),
+			"CSRF": s.csrf,
 		}
 		if err := s.pages[name].ExecuteTemplate(w, "layout", data); err != nil {
 			log.Printf("template %s: %v", name, err)
