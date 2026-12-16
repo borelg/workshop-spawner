@@ -78,11 +78,16 @@ func (s *Server) apiSquadInstall(w http.ResponseWriter, r *http.Request) {
 		steps[i] = t.name
 	}
 	job := s.Jobs.New("install-squad", steps)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Jobs.RegisterCancel(job.ID, cancel)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(targets))*2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, time.Duration(len(targets))*2*time.Minute)
 		defer cancel()
 		var firstErr error
 		for _, t := range targets {
+			if ctx.Err() != nil {
+				break
+			}
 			s.Jobs.Step(job.ID, t.name, "running", "")
 			detail, err := s.installSquad(ctx, t.pid, t.name, t.path, t.running)
 			if err != nil {
@@ -93,6 +98,9 @@ func (s *Server) apiSquadInstall(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			s.Jobs.Step(job.ID, t.name, "done", detail)
+		}
+		if firstErr == nil {
+			firstErr = ctx.Err()
 		}
 		s.Jobs.Finish(job.ID, firstErr)
 	}()
@@ -119,9 +127,15 @@ func (s *Server) apiSquadUninstall(w http.ResponseWriter, r *http.Request) {
 		steps[i] = t.name
 	}
 	job := s.Jobs.New("uninstall-squad", steps)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Jobs.RegisterCancel(job.ID, cancel)
 	go func() {
+		defer cancel()
 		var firstErr error
 		for _, t := range targets {
+			if ctx.Err() != nil {
+				break
+			}
 			s.Jobs.Step(job.ID, t.name, "running", "")
 			res, err := squad.Uninstall(t.path)
 			if err != nil {
@@ -136,6 +150,9 @@ func (s *Server) apiSquadUninstall(w http.ResponseWriter, r *http.Request) {
 				detail += fmt.Sprintf(", kept %d modified", len(res.Kept))
 			}
 			s.Jobs.Step(job.ID, t.name, "done", detail)
+		}
+		if firstErr == nil {
+			firstErr = ctx.Err()
 		}
 		s.Jobs.Finish(job.ID, firstErr)
 	}()

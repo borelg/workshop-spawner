@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -24,11 +25,12 @@ import (
 )
 
 type testEnv struct {
-	http *httptest.Server
-	fd   *wsdfake.Daemon
-	cfg  config.Config
-	csrf string
-	lxd  *fakeLXD
+	http   *httptest.Server
+	fd     *wsdfake.Daemon
+	client *wsd.Client
+	cfg    config.Config
+	csrf   string
+	lxd    *fakeLXD
 }
 
 type fakeLXD struct {
@@ -141,7 +143,7 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 	}
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
-	env := &testEnv{http: hs, fd: fd, cfg: cfg, lxd: fl}
+	env := &testEnv{http: hs, fd: fd, client: client, cfg: cfg, lxd: fl}
 	req, _ := http.NewRequest("GET", hs.URL+"/", nil)
 	if cfg.AuthToken != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
@@ -504,6 +506,150 @@ func TestApplyAndUpgrade(t *testing.T) {
 	job = waitForJob(t, env, data["jobId"].(string))
 	if job["status"] != "done" {
 		t.Fatalf("upgrade job: %v", job)
+	}
+}
+
+func TestJobsAPI(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.fd.Exec = wsdfake.ExecBehavior{Stdout: "1.20.0\n"}
+	rsp, data := env.do(t, "GET", "/api/jobs", "", false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("jobs list: %d %v", rsp.StatusCode, data)
+	}
+	if _, ok := data["jobs"].([]any); !ok {
+		t.Fatalf("expected jobs array: %v", data)
+	}
+	rsp, data = env.do(t, "POST", "/api/opencode/apply", `{"all":true}`, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("apply: %d %v", rsp.StatusCode, data)
+	}
+	jobID := data["jobId"].(string)
+	rsp, data = env.do(t, "GET", "/api/jobs", "", false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("jobs list: %d %v", rsp.StatusCode, data)
+	}
+	var found map[string]any
+	for _, j := range data["jobs"].([]any) {
+		jm := j.(map[string]any)
+		if jm["id"] == jobID {
+			found = jm
+		}
+	}
+	if found == nil {
+		t.Fatalf("job %s missing from list: %v", jobID, data)
+	}
+	if found["kind"] != "apply-config" || found["status"] == nil || found["steps"] == nil {
+		t.Fatalf("job fields: %v", found)
+	}
+	rsp, _ = env.do(t, "POST", "/api/jobs/missing/cancel", "{}", false)
+	if rsp.StatusCode != 404 {
+		t.Fatalf("cancel of unknown job should 404: %d", rsp.StatusCode)
+	}
+	rsp, data = env.do(t, "POST", "/api/jobs/"+jobID+"/cancel", "{}", false)
+	if rsp.StatusCode != 200 || data["ok"] != true {
+		t.Fatalf("cancel: %d %v", rsp.StatusCode, data)
+	}
+}
+
+func TestJobsAPIAuthAndCSRF(t *testing.T) {
+	env := newTestEnv(t, func(c *config.Config) { c.AuthToken = "secret" })
+	rsp, _ := env.do(t, "GET", "/api/jobs", "", false)
+	if rsp.StatusCode != 401 {
+		t.Fatalf("jobs list without token should 401: %d", rsp.StatusCode)
+	}
+	rsp, _ = env.do(t, "GET", "/api/jobs", "", true)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("jobs list with token should 200: %d", rsp.StatusCode)
+	}
+	rsp, _ = env.do(t, "POST", "/api/jobs/x/cancel", "{}", false)
+	if rsp.StatusCode != 401 {
+		t.Fatalf("cancel without token should 401: %d", rsp.StatusCode)
+	}
+	req, _ := http.NewRequest("POST", env.http.URL+"/api/jobs/x/cancel", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer secret")
+	rsp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsp2.Body.Close()
+	if rsp2.StatusCode != 403 {
+		t.Fatalf("cancel without CSRF should 403: %d", rsp2.StatusCode)
+	}
+	req, _ = http.NewRequest("POST", env.http.URL+"/api/jobs/x/cancel", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("X-CSRF-Token", env.csrf)
+	req.Header.Set("Origin", "http://evil.com")
+	rsp2, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsp2.Body.Close()
+	if rsp2.StatusCode != 403 {
+		t.Fatalf("cross-origin cancel should 403: %d", rsp2.StatusCode)
+	}
+}
+
+func TestJobsCancelStopsSpawn(t *testing.T) {
+	env := newTestEnv(t, nil)
+	pr, pw := io.Pipe()
+	stall := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", env.client.SocketPath())
+		},
+	}}
+	stallDone := make(chan struct{})
+	go func() {
+		defer close(stallDone)
+		req, _ := http.NewRequest("POST", "http://localhost/v1/projects", pr)
+		if rsp, err := stall.Do(req); err == nil {
+			rsp.Body.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		pw.Close()
+		pr.Close()
+		<-stallDone
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		_, err := env.client.SysInfo(ctx)
+		cancel()
+		if err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fake daemon did not stall")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	path := filepath.Join(env.cfg.SpawnRoot, "cancelproj")
+	body := fmt.Sprintf(`{"path":%q,"name":"dev","base":"ubuntu@24.04"}`, path)
+	rsp, data := env.do(t, "POST", "/api/spawn", body, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("spawn: %d %v", rsp.StatusCode, data)
+	}
+	jobID := data["jobId"].(string)
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		_, data := env.do(t, "GET", "/api/jobs/"+jobID, "", false)
+		job := data["job"].(map[string]any)
+		steps := job["steps"].([]any)
+		if steps[1].(map[string]any)["status"] == "running" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job never reached register: %v", job)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	rsp, data = env.do(t, "POST", "/api/jobs/"+jobID+"/cancel", "{}", false)
+	if rsp.StatusCode != 200 || data["ok"] != true {
+		t.Fatalf("cancel: %d %v", rsp.StatusCode, data)
+	}
+	job := waitForJob(t, env, jobID)
+	if job["status"] != "error" || job["error"] != "cancelled" {
+		t.Fatalf("cancelled spawn job: %v", job)
 	}
 }
 

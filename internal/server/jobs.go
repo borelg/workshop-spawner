@@ -1,10 +1,14 @@
 package server
 
 import (
+	"context"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
 )
+
+const maxJobs = 500
 
 type Step struct {
 	Name   string `json:"name"`
@@ -23,13 +27,17 @@ type Job struct {
 }
 
 type JobManager struct {
-	mu   sync.Mutex
-	jobs map[string]*Job
-	next int
+	mu      sync.Mutex
+	jobs    map[string]*Job
+	cancels map[string]context.CancelFunc
+	next    int
 }
 
 func NewJobManager() *JobManager {
-	return &JobManager{jobs: make(map[string]*Job)}
+	return &JobManager{
+		jobs:    make(map[string]*Job),
+		cancels: make(map[string]context.CancelFunc),
+	}
 }
 
 func (m *JobManager) New(kind string, steps []string) *Job {
@@ -42,7 +50,78 @@ func (m *JobManager) New(kind string, steps []string) *Job {
 		job.Steps = append(job.Steps, Step{Name: s, Status: "pending"})
 	}
 	m.jobs[id] = job
+	m.pruneLocked(time.Now())
 	return job
+}
+
+func (m *JobManager) pruneLocked(now time.Time) {
+	for id, j := range m.jobs {
+		if j.Status != "running" && now.Sub(j.CreatedAt) > time.Hour {
+			delete(m.jobs, id)
+			delete(m.cancels, id)
+		}
+	}
+	for len(m.jobs) > maxJobs {
+		oldest := ""
+		var oldestAt time.Time
+		for id, j := range m.jobs {
+			if j.Status == "running" {
+				continue
+			}
+			if oldest == "" || j.CreatedAt.Before(oldestAt) {
+				oldest, oldestAt = id, j.CreatedAt
+			}
+		}
+		if oldest == "" {
+			for id, j := range m.jobs {
+				if oldest == "" || j.CreatedAt.Before(oldestAt) {
+					oldest, oldestAt = id, j.CreatedAt
+				}
+			}
+		}
+		delete(m.jobs, oldest)
+		delete(m.cancels, oldest)
+	}
+}
+
+func (m *JobManager) List() []Job {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Job, 0, len(m.jobs))
+	for _, job := range m.jobs {
+		out = append(out, copyJob(job))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+func (m *JobManager) RegisterCancel(id string, cancel context.CancelFunc) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cancels[id] = cancel
+}
+
+func (m *JobManager) Cancel(id string) bool {
+	m.mu.Lock()
+	job, ok := m.jobs[id]
+	if !ok || job.Status != "running" {
+		m.mu.Unlock()
+		return false
+	}
+	job.Status = "error"
+	job.Error = "cancelled"
+	for i := range job.Steps {
+		if job.Steps[i].Status == "running" {
+			job.Steps[i].Status = "error"
+		}
+	}
+	cancel := m.cancels[id]
+	delete(m.cancels, id)
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return true
 }
 
 func (m *JobManager) Get(id string) (Job, bool) {
@@ -52,7 +131,33 @@ func (m *JobManager) Get(id string) (Job, bool) {
 	if !ok {
 		return Job{}, false
 	}
-	return *job, true
+	return copyJob(job), true
+}
+
+func copyJob(job *Job) Job {
+	out := *job
+	out.Steps = append([]Step(nil), job.Steps...)
+	out.Result = copyResult(job.Result)
+	return out
+}
+
+func copyResult(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[k] = copyResult(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = copyResult(val)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func (m *JobManager) Step(id, name, status, detail string) {
@@ -83,7 +188,7 @@ func (m *JobManager) Finish(id string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	job, ok := m.jobs[id]
-	if !ok {
+	if !ok || job.Status != "running" {
 		return
 	}
 	if err != nil {

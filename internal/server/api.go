@@ -157,18 +157,30 @@ func (s *Server) apiSpawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := s.Jobs.New("spawn", []string{"prepare", "register", "launch", "config", "opencode", "squad"})
-	go s.runSpawnJob(job.ID, req)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Jobs.RegisterCancel(job.ID, cancel)
+	go s.runSpawnJob(ctx, job.ID, req)
 	writeOK(w, map[string]any{"jobId": job.ID})
 }
 
-func (s *Server) runSpawnJob(jobID string, req spawn.Request) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+func (s *Server) runSpawnJob(ctx context.Context, jobID string, req spawn.Request) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	fail := func(step string, err error) {
 		s.Jobs.Step(jobID, step, "error", err.Error())
 		s.Jobs.Finish(jobID, err)
 	}
+	stopped := func() bool {
+		if err := ctx.Err(); err != nil {
+			s.Jobs.Finish(jobID, err)
+			return true
+		}
+		return false
+	}
 
+	if stopped() {
+		return
+	}
 	s.Jobs.Step(jobID, "prepare", "running", "")
 	defPath, err := spawn.Prepare(s.Cfg, req)
 	if err != nil {
@@ -177,6 +189,9 @@ func (s *Server) runSpawnJob(jobID string, req spawn.Request) {
 	}
 	s.Jobs.Step(jobID, "prepare", "done", defPath)
 
+	if stopped() {
+		return
+	}
 	s.Jobs.Step(jobID, "register", "running", "")
 	project, err := s.Client.EnsureProject(ctx, req.Path)
 	if err != nil {
@@ -185,6 +200,9 @@ func (s *Server) runSpawnJob(jobID string, req spawn.Request) {
 	}
 	s.Jobs.Step(jobID, "register", "done", project.ID)
 
+	if stopped() {
+		return
+	}
 	s.Jobs.Step(jobID, "launch", "running", "")
 	changeID, err := s.Client.Launch(ctx, project.ID, []string{req.Name})
 	if err != nil {
@@ -210,6 +228,9 @@ func (s *Server) runSpawnJob(jobID string, req spawn.Request) {
 		}
 	}
 
+	if stopped() {
+		return
+	}
 	if req.CentralConfig && hasOC {
 		s.Jobs.Step(jobID, "config", "running", "stop → remount → start")
 		if err := s.OC.ApplyConfig(ctx, project.ID, req.Name, true); err != nil {
@@ -221,6 +242,9 @@ func (s *Server) runSpawnJob(jobID string, req spawn.Request) {
 		s.Jobs.Step(jobID, "config", "skipped", "")
 	}
 
+	if stopped() {
+		return
+	}
 	if req.LatestOpencode && hasOC {
 		s.Jobs.Step(jobID, "opencode", "running", "")
 		res, err := s.OC.Upgrade(ctx, project.ID, req.Name)
@@ -237,6 +261,9 @@ func (s *Server) runSpawnJob(jobID string, req spawn.Request) {
 		s.Jobs.Step(jobID, "opencode", "skipped", "")
 	}
 
+	if stopped() {
+		return
+	}
 	if req.CodingSquad && hasOC {
 		s.Jobs.Step(jobID, "squad", "running", "")
 		res, err := s.installSquad(ctx, project.ID, req.Name, req.Path, true)
@@ -259,6 +286,20 @@ func (s *Server) apiJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, map[string]any{"job": job})
+}
+
+func (s *Server) apiJobs(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, map[string]any{"jobs": s.Jobs.List()})
+}
+
+func (s *Server) apiCancelJob(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.Jobs.Get(id); !ok {
+		writeError(w, http.StatusNotFound, "job not found")
+		return
+	}
+	s.Jobs.Cancel(id)
+	writeOK(w, nil)
 }
 
 const starterConfig = `{
@@ -351,11 +392,16 @@ func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 		steps[i] = t.name
 	}
 	job := s.Jobs.New("apply-config", steps)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Jobs.RegisterCancel(job.ID, cancel)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(targets))*5*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, time.Duration(len(targets))*5*time.Minute)
 		defer cancel()
 		var firstErr error
 		for _, t := range targets {
+			if ctx.Err() != nil {
+				break
+			}
 			s.Jobs.Step(job.ID, t.name, "running", "stop → remount → start")
 			if err := s.OC.ApplyConfig(ctx, t.pid, t.name, t.running); err != nil {
 				s.Jobs.Step(job.ID, t.name, "error", err.Error())
@@ -365,6 +411,9 @@ func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			s.Jobs.Step(job.ID, t.name, "done", "central config mounted")
+		}
+		if firstErr == nil {
+			firstErr = ctx.Err()
 		}
 		s.Jobs.Finish(job.ID, firstErr)
 	}()
@@ -405,11 +454,16 @@ func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {
 		steps[i] = t.name
 	}
 	job := s.Jobs.New("upgrade-opencode", steps)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.Jobs.RegisterCancel(job.ID, cancel)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(targets))*12*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, time.Duration(len(targets))*12*time.Minute)
 		defer cancel()
 		var firstErr error
 		for _, t := range targets {
+			if ctx.Err() != nil {
+				break
+			}
 			s.Jobs.Step(job.ID, t.name, "running", "")
 			res, err := s.OC.Upgrade(ctx, t.pid, t.name)
 			if err != nil {
@@ -425,6 +479,9 @@ func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {
 			}
 			version, _ := s.OC.InstalledVersion(ctx, t.pid, t.name)
 			s.Jobs.Step(job.ID, t.name, "done", version)
+		}
+		if firstErr == nil {
+			firstErr = ctx.Err()
 		}
 		s.Jobs.Finish(job.ID, firstErr)
 	}()
