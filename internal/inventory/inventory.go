@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"workshop-spawner/internal/enrich"
+	"workshop-spawner/internal/squad"
 	"workshop-spawner/internal/wsd"
 )
 
@@ -22,6 +23,12 @@ type OCInfo struct {
 	Centralized  bool      `json:"centralized"`
 	CheckedAt    time.Time `json:"checkedAt,omitempty"`
 	Error        string    `json:"error,omitempty"`
+}
+
+type SquadInfo struct {
+	Installed bool   `json:"installed"`
+	Version   string `json:"version,omitempty"`
+	Outdated  bool   `json:"outdated"`
 }
 
 type Entry struct {
@@ -42,6 +49,7 @@ type Entry struct {
 	LockID         string           `json:"lockId,omitempty"`
 	Orphaned       bool             `json:"orphaned"`
 	OC             *OCInfo          `json:"opencode,omitempty"`
+	Squad          *SquadInfo       `json:"squad,omitempty"`
 }
 
 func IsRunningStatus(status string) bool {
@@ -204,6 +212,9 @@ func (a *Aggregator) Refresh(ctx context.Context) {
 			if _, err := os.Stat(candidate); err == nil {
 				e.DefinitionPath = candidate
 			}
+		}
+		if st := squad.Status(e.ProjectPath); st.Installed {
+			e.Squad = &SquadInfo{Installed: true, Version: st.Version, Outdated: st.Outdated}
 		}
 	}
 

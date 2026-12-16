@@ -243,6 +243,8 @@ const jobLabels = {
   "spawn": "Spawning workshop",
   "apply-config": "Applying opencode config",
   "upgrade-opencode": "Updating opencode",
+  "install-squad": "Installing coding squad",
+  "uninstall-squad": "Removing coding squad",
 };
 
 function renderJobPanel(panel, jobId, onDone) {
@@ -408,6 +410,9 @@ pages.inventory = () => {
         }
         if (o.configSource && !o.centralized) oc += ` <span class="badge warn" title="config: ${esc(o.configSource)}">cfg</span>`;
       }
+      if (e.squad && e.squad.installed) {
+        oc += ` <span class="badge ${e.squad.outdated ? "warn" : "ok"}" title="coding squad ${esc(e.squad.version)}${e.squad.outdated ? " (update available)" : ""}">squad</span>`;
+      }
       let git = "—";
       if (e.git && e.git.ok) {
         git = `<span class="chip">${esc(e.git.branch)}${e.git.dirty ? " *" : ""}</span>`;
@@ -537,6 +542,7 @@ pages.detail = () => {
   let entry = null;
   let acting = false;
   let ocBusy = false;
+  let squadBusy = false;
   let devicesBusy = false;
 
   const load = async () => {
@@ -646,11 +652,17 @@ pages.detail = () => {
           <dt>Latest</dt><dd>${esc(o.latest || "unknown")}</dd>
           <dt>Up to date</dt><dd>${o.upToDate ? '<span class="badge ok">yes</span>' : '<span class="badge warn">no</span>'}</dd>
           <dt>Config source</dt><dd>${esc(o.configSource || "SDK default")} ${o.centralized ? '<span class="badge ok">centralized</span>' : o.configSource ? '<span class="badge warn">not central</span>' : ""}</dd>
+          <dt>Coding squad</dt><dd>${e.squad && e.squad.installed
+            ? `<span class="badge ok">v${esc(e.squad.version)}</span>${e.squad.outdated ? ' <span class="badge warn">update available</span>' : ""}`
+            : '<span class="muted">not installed</span>'}</dd>
         </dl>
         ${o.error ? `<div class="banner warn">${esc(o.error)}</div>` : ""}
         <div class="toolbar" style="margin-top:12px">
           <button id="oc-upgrade" class="primary">Update opencode</button>
           <button id="oc-apply" class="secondary">Apply central config</button>
+          ${e.squad && e.squad.installed
+            ? `${e.squad.outdated ? '<button id="squad-update" class="secondary">Update squad</button>' : ""}<button id="squad-remove" class="danger">Remove squad</button>`
+            : '<button id="squad-install" class="secondary">Install coding squad</button>'}
         </div>`);
       $("#oc-upgrade").onclick = async () => {
         if (ocBusy) return;
@@ -680,6 +692,34 @@ pages.detail = () => {
           renderJobPanel($("#job-panel"), jobId, load);
         } catch (err) { toast(err.message, "error"); }
         finally { ocBusy = false; btn.disabled = false; }
+      };
+      const squadAction = async (endpoint, btn) => {
+        if (squadBusy) return;
+        squadBusy = true;
+        btn.disabled = true;
+        try {
+          const { jobId } = await api(endpoint, { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
+          renderJobPanel($("#job-panel"), jobId, (job) => {
+            load();
+            if (job.status === "done") toast("Done — restart opencode inside the workshop to load the change", "ok");
+          });
+        } catch (err) { toast(err.message, "error"); }
+        finally { squadBusy = false; btn.disabled = false; }
+      };
+      const squadInstall = $("#squad-install");
+      if (squadInstall) squadInstall.onclick = () => squadAction("/api/squad/install", squadInstall);
+      const squadUpdate = $("#squad-update");
+      if (squadUpdate) squadUpdate.onclick = () => squadAction("/api/squad/install", squadUpdate);
+      const squadRemove = $("#squad-remove");
+      if (squadRemove) squadRemove.onclick = async () => {
+        const ok = await openModal({
+          title: "Remove coding squad",
+          message: `Remove the squad agents, command and skills from "${name}"? Files you modified are kept; your own .opencode files are never touched.`,
+          confirmLabel: "Remove squad",
+          danger: true,
+        });
+        if (!ok) return;
+        squadAction("/api/squad/uninstall", squadRemove);
       };
     } else {
       setHTML(ocSection, `<h2>opencode</h2><p class="muted">This workshop does not include the opencode SDK.</p>`);
@@ -862,6 +902,7 @@ pages.spawn = () => {
       overwrite: $("#spawn-overwrite").checked,
       centralConfig: $("#spawn-central").checked,
       latestOpencode: $("#spawn-latest").checked,
+      codingSquad: $("#spawn-squad").checked,
     };
     const submit = $("#spawn-submit");
     submit.disabled = true;
@@ -930,6 +971,21 @@ pages.config = () => {
       if (!ok) return;
     }
     load();
+  };
+  $("#config-squad-all").onclick = async () => {
+    const ok = await openModal({
+      title: "Install coding squad on all workshops",
+      message: "Write the squad agents, /squad command and coding skills into the project folder of every workshop with the opencode SDK. No workshop is stopped; restart opencode inside each workshop to load the squad.",
+      confirmLabel: "Install on all",
+    });
+    if (!ok) return;
+    const btn = $("#config-squad-all");
+    btn.disabled = true;
+    try {
+      const { jobId } = await api("/api/squad/install", { method: "POST", body: JSON.stringify({ all: true }) });
+      renderJobPanel($("#job-panel"), jobId);
+    } catch (err) { toast(err.message, "error"); }
+    finally { btn.disabled = false; }
   };
   $("#config-apply-all").onclick = async () => {
     const ok = await openModal({

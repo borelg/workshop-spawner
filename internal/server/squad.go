@@ -1,0 +1,143 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"time"
+
+	"workshop-spawner/internal/squad"
+)
+
+func (s *Server) apiGetSquad(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, map[string]any{"bundle": squad.BundleInfo()})
+}
+
+func (s *Server) installSquad(ctx context.Context, pid, name, path string, running bool) (string, error) {
+	format := squad.FormatV1
+	if running {
+		if v, err := s.OC.InstalledVersion(ctx, pid, name); err == nil {
+			format = squad.FormatForVersion(v)
+		}
+	}
+	res, err := squad.Install(path, s.Cfg.UID, s.Cfg.GID, format)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("squad %s (%s format, %d files)", res.Version, res.Format, res.Written), nil
+}
+
+type squadTarget struct {
+	pid, name, path string
+	running         bool
+}
+
+func (s *Server) squadTargets(all bool, pid, name string) ([]squadTarget, int, error) {
+	if all {
+		var targets []squadTarget
+		for _, e := range s.Agg.Snapshot().Entries {
+			if e.Launched && e.HasSdk("opencode") {
+				targets = append(targets, squadTarget{e.ProjectID, e.Name, e.ProjectPath, e.Running})
+			}
+		}
+		if len(targets) == 0 {
+			return nil, http.StatusBadRequest, fmt.Errorf("no workshops with the opencode SDK found")
+		}
+		return targets, 0, nil
+	}
+	if pid == "" || name == "" {
+		return nil, http.StatusBadRequest, fmt.Errorf("projectId and name required (or all=true)")
+	}
+	e, ok := s.findEntry(pid, name)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("workshop not found in inventory")
+	}
+	if !e.HasSdk("opencode") {
+		return nil, http.StatusBadRequest, fmt.Errorf("workshop %s does not include the opencode SDK", name)
+	}
+	return []squadTarget{{e.ProjectID, e.Name, e.ProjectPath, e.Running}}, 0, nil
+}
+
+func (s *Server) apiSquadInstall(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectID string `json:"projectId"`
+		Name      string `json:"name"`
+		All       bool   `json:"all"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	targets, code, err := s.squadTargets(body.All, body.ProjectID, body.Name)
+	if err != nil {
+		writeError(w, code, err.Error())
+		return
+	}
+	steps := make([]string, len(targets))
+	for i, t := range targets {
+		steps[i] = t.name
+	}
+	job := s.Jobs.New("install-squad", steps)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(len(targets))*2*time.Minute)
+		defer cancel()
+		var firstErr error
+		for _, t := range targets {
+			s.Jobs.Step(job.ID, t.name, "running", "")
+			detail, err := s.installSquad(ctx, t.pid, t.name, t.path, t.running)
+			if err != nil {
+				s.Jobs.Step(job.ID, t.name, "error", err.Error())
+				if firstErr == nil {
+					firstErr = fmt.Errorf("%s: %w", t.name, err)
+				}
+				continue
+			}
+			s.Jobs.Step(job.ID, t.name, "done", detail)
+		}
+		s.Jobs.Finish(job.ID, firstErr)
+	}()
+	writeOK(w, map[string]any{"jobId": job.ID})
+}
+
+func (s *Server) apiSquadUninstall(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectID string `json:"projectId"`
+		Name      string `json:"name"`
+		All       bool   `json:"all"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	targets, code, err := s.squadTargets(body.All, body.ProjectID, body.Name)
+	if err != nil {
+		writeError(w, code, err.Error())
+		return
+	}
+	steps := make([]string, len(targets))
+	for i, t := range targets {
+		steps[i] = t.name
+	}
+	job := s.Jobs.New("uninstall-squad", steps)
+	go func() {
+		var firstErr error
+		for _, t := range targets {
+			s.Jobs.Step(job.ID, t.name, "running", "")
+			res, err := squad.Uninstall(t.path)
+			if err != nil {
+				s.Jobs.Step(job.ID, t.name, "error", err.Error())
+				if firstErr == nil {
+					firstErr = fmt.Errorf("%s: %w", t.name, err)
+				}
+				continue
+			}
+			detail := fmt.Sprintf("removed %d files", res.Removed)
+			if len(res.Kept) > 0 {
+				detail += fmt.Sprintf(", kept %d modified", len(res.Kept))
+			}
+			s.Jobs.Step(job.ID, t.name, "done", detail)
+		}
+		s.Jobs.Finish(job.ID, firstErr)
+	}()
+	writeOK(w, map[string]any{"jobId": job.ID})
+}

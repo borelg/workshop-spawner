@@ -365,7 +365,7 @@ func TestSpawnFlow(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.fd.Exec = wsdfake.ExecBehavior{Stdout: "upgraded to 1.20.0\n"}
 	path := filepath.Join(env.cfg.SpawnRoot, "newproj")
-	body := fmt.Sprintf(`{"path":%q,"name":"dev","base":"ubuntu@24.04","sdks":[{"name":"opencode"}],"centralConfig":true,"latestOpencode":true}`, path)
+	body := fmt.Sprintf(`{"path":%q,"name":"dev","base":"ubuntu@24.04","sdks":[{"name":"opencode"}],"centralConfig":true,"latestOpencode":true,"codingSquad":true}`, path)
 	rsp, data := env.do(t, "POST", "/api/spawn", body, false)
 	if rsp.StatusCode != 200 {
 		t.Fatalf("spawn: %d %v", rsp.StatusCode, data)
@@ -384,9 +384,75 @@ func TestSpawnFlow(t *testing.T) {
 	if env.fd.LastExec == nil {
 		t.Fatal("expected opencode upgrade exec")
 	}
+	if _, err := os.Stat(filepath.Join(path, ".opencode", "agent", "squad-lead.md")); err != nil {
+		t.Fatalf("squad not installed by spawn: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(path, ".opencode", "coding-squad.json")); err != nil {
+		t.Fatalf("squad manifest missing: %v", err)
+	}
 	rsp, data = env.do(t, "POST", "/api/spawn", `{"path":"/etc/evil","name":"dev"}`, false)
 	if rsp.StatusCode != 400 {
 		t.Fatalf("path escape should fail: %d %v", rsp.StatusCode, data)
+	}
+}
+
+func TestSquadFlow(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.fd.Exec = wsdfake.ExecBehavior{Stdout: "1.20.0\n"}
+	proj := filepath.Join(env.cfg.Home, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rsp, data := env.do(t, "GET", "/api/squad", "", false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("bundle info: %d %v", rsp.StatusCode, data)
+	}
+	bundle := data["bundle"].(map[string]any)
+	if bundle["command"] != "squad" || len(bundle["agents"].([]any)) != 4 {
+		t.Fatalf("bundle: %v", bundle)
+	}
+	rsp, data = env.do(t, "POST", "/api/squad/install", `{"projectId":"p1","name":"dev"}`, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("install: %d %v", rsp.StatusCode, data)
+	}
+	job := waitForJob(t, env, data["jobId"].(string))
+	if job["status"] != "done" {
+		t.Fatalf("install job: %v", job)
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".opencode", "agent", "critic.md")); err != nil {
+		t.Fatalf("critic not installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".opencode", "skills", "coding-squad", "SKILL.md")); err != nil {
+		t.Fatalf("coding-squad skill missing: %v", err)
+	}
+	env.do(t, "POST", "/api/refresh", "{}", false)
+	rsp, data = env.do(t, "GET", "/api/snapshot", "", false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("snapshot: %d", rsp.StatusCode)
+	}
+	entries := data["entries"].([]any)
+	sq := entries[0].(map[string]any)["squad"].(map[string]any)
+	if sq["installed"] != true {
+		t.Fatalf("squad badge missing from inventory: %v", sq)
+	}
+	rsp, data = env.do(t, "POST", "/api/squad/uninstall", `{"all":true}`, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("uninstall: %d %v", rsp.StatusCode, data)
+	}
+	job = waitForJob(t, env, data["jobId"].(string))
+	if job["status"] != "done" {
+		t.Fatalf("uninstall job: %v", job)
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".opencode", "agent", "critic.md")); err == nil {
+		t.Fatal("critic survived uninstall")
+	}
+	rsp, _ = env.do(t, "POST", "/api/squad/install", `{"projectId":"p1","name":"nope"}`, false)
+	if rsp.StatusCode != 404 {
+		t.Fatalf("unknown workshop should 404: %d", rsp.StatusCode)
+	}
+	rsp, _ = env.do(t, "POST", "/api/squad/install", `{}`, false)
+	if rsp.StatusCode != 400 {
+		t.Fatalf("missing params should 400: %d", rsp.StatusCode)
 	}
 }
 

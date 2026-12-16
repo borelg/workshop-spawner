@@ -32,6 +32,10 @@ exist. Orphaned instances get flagged instead of silently wasting disk.
   appears inside automatically when connected.
 - **Centralized opencode config** — one `opencode.json` on the host, edited in the browser
   with API keys masked, mounted into every workshop. Edit once, applies everywhere.
+- **Coding squad** — one-click install of a lean agent team (lead, implementer, tester,
+  adversarial critic) plus battle-tested TDD, debugging and code-review skills into any
+  workshop's opencode. Optional at spawn, installable on existing workshops from the
+  detail page or in bulk.
 - **opencode freshness** — installed version vs. the latest on npm, per workshop or in bulk,
   upgraded in place.
 
@@ -70,7 +74,7 @@ Open **http://127.0.0.1:8484**. Your workshops are already there.
    (providers, models, keys), save, then *Apply to all workshops*. Keys are stored `0600`
    and never shown back in full.
 4. **Spawn** — click *Spawn workshop*, choose a folder and SDKs, submit.
-   Watch the job steps: prepare → register → launch → config → opencode.
+   Watch the job steps: prepare → register → launch → config → opencode → squad.
 5. **Update opencode** — the inventory flags outdated versions; use *Update all opencode*
    or per-workshop *Update opencode* on the detail page.
 
@@ -94,6 +98,34 @@ Prefer light mode? The toggle in the header switches themes and remembers your c
 without a choice it follows your system setting.
 
 ![Inventory in light theme](docs/screenshots/inventory-light.png)
+
+### Coding squad
+
+The squad is a lean team of opencode agents for coding, installed into the workshop's
+project folder (`.opencode/`) — per workshop, no stop/remount, works alongside the
+centralized config:
+
+- **squad-lead** (primary) — orchestrates: plans, dispatches fresh subagents per task,
+  enforces review gates and a capped fix loop. Cannot edit code itself (only docs).
+- **implementer** — test-first implementation, minimal diffs, structured report with
+  commits and test evidence.
+- **tester** — independent edge-case tests, runs the full suite/lint/typecheck, reports
+  raw output. Finds failures; does not fix implementation.
+- **critic** — adversarial read-only review with two verdicts (spec compliance + code
+  quality) and severity-ordered findings. Critical/Important issues block.
+
+Plus a `/squad <task>` command and skills: `coding-squad` (workflow), a curated subset of
+[superpowers](https://github.com/obra/superpowers) (MIT, pinned v7.1.0: brainstorming,
+writing-plans, test-driven-development, systematic-debugging, verification-before-completion,
+requesting-code-review, receiving-code-review), and the `ui-ux-pro-max` and
+`web-design-guidelines` UI skills.
+
+Install it from the spawn wizard checkbox, the workshop detail page (*Install coding
+squad*), or *Install coding squad on all* on the config page. Agent files are rendered for
+the workshop's opencode version (1.x and 2.x permission formats). A manifest
+(`.opencode/coding-squad.json`) tracks owned files: updates overwrite only squad files,
+uninstall keeps anything you modified, and your own `.opencode` files are never touched.
+Restart opencode inside the workshop after installing to load the squad.
 
 Removing a workshop deletes its environment but keeps the definition file, so it stays
 listed as *Not launched* and can be recreated with **Launch**. Delete the definition file

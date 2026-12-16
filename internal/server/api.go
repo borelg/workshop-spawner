@@ -156,7 +156,7 @@ func (s *Server) apiSpawn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	job := s.Jobs.New("spawn", []string{"prepare", "register", "launch", "config", "opencode"})
+	job := s.Jobs.New("spawn", []string{"prepare", "register", "launch", "config", "opencode", "squad"})
 	go s.runSpawnJob(job.ID, req)
 	writeOK(w, map[string]any{"jobId": job.ID})
 }
@@ -235,6 +235,18 @@ func (s *Server) runSpawnJob(jobID string, req spawn.Request) {
 		s.Jobs.Step(jobID, "opencode", "done", "upgraded to latest")
 	} else {
 		s.Jobs.Step(jobID, "opencode", "skipped", "")
+	}
+
+	if req.CodingSquad && hasOC {
+		s.Jobs.Step(jobID, "squad", "running", "")
+		res, err := s.installSquad(ctx, project.ID, req.Name, req.Path, true)
+		if err != nil {
+			fail("squad", err)
+			return
+		}
+		s.Jobs.Step(jobID, "squad", "done", res)
+	} else {
+		s.Jobs.Step(jobID, "squad", "skipped", "")
 	}
 
 	s.Jobs.Finish(jobID, nil)

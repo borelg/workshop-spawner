@@ -94,6 +94,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/opencode/config", s.apiPutOCConfig)
 	mux.HandleFunc("POST /api/opencode/apply", s.apiApplyOCConfig)
 	mux.HandleFunc("POST /api/opencode/upgrade", s.apiUpgradeOpencode)
+	mux.HandleFunc("GET /api/squad", s.apiGetSquad)
+	mux.HandleFunc("POST /api/squad/install", s.apiSquadInstall)
+	mux.HandleFunc("POST /api/squad/uninstall", s.apiSquadUninstall)
 	mux.HandleFunc("GET /api/settings", s.apiGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.apiPutSettings)
 

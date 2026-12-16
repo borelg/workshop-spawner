@@ -30,6 +30,7 @@ type Request struct {
 	Overwrite      bool     `json:"overwrite"`
 	CentralConfig  bool     `json:"centralConfig"`
 	LatestOpencode bool     `json:"latestOpencode"`
+	CodingSquad    bool     `json:"codingSquad"`
 }
 
 func Validate(cfg config.Config, req Request) error {
