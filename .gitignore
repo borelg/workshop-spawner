@@ -13,3 +13,5 @@ prime/
 # editor / OS noise
 *.swp
 .DS_Store
+
+overlay/
