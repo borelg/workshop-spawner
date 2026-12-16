@@ -141,7 +141,9 @@ func TestLaunchWithFakeTerminal(t *testing.T) {
 	var data []byte
 	for i := 0; i < deadline; i++ {
 		data, _ = os.ReadFile(outFile)
-		if len(data) > 0 {
+		// The fake xterm writes two lines (pwd, then args). Wait for the
+		// second write to land; breaking on len(data) > 0 races the append.
+		if strings.Contains(string(data), "workshop shell") {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
