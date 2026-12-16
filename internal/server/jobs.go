@@ -198,6 +198,26 @@ func copyValue(v reflect.Value) reflect.Value {
 		out := reflect.New(v.Type()).Elem()
 		out.Set(copyValue(v.Elem()))
 		return out
+	case reflect.Array:
+		out := reflect.New(v.Type()).Elem()
+		for i := 0; i < v.Len(); i++ {
+			out.Index(i).Set(copyValue(v.Index(i)))
+		}
+		return out
+	case reflect.Struct:
+		// Structs with unexported fields are returned as-is: Result payloads
+		// must be JSON-encodable structs with exported fields only.
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).PkgPath != "" {
+				return v
+			}
+		}
+		out := reflect.New(v.Type()).Elem()
+		out.Set(v)
+		for i := 0; i < v.NumField(); i++ {
+			out.Field(i).Set(copyValue(v.Field(i)))
+		}
+		return out
 	default:
 		return v
 	}

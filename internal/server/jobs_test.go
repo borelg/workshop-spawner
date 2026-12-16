@@ -114,6 +114,42 @@ func TestJobGetDeepCopyTypedResult(t *testing.T) {
 	}
 }
 
+func TestJobGetDeepCopyStructArrayResult(t *testing.T) {
+	m := NewJobManager()
+	job := m.New("spawn", []string{"a"})
+	type payload struct {
+		M map[string]string
+		A [1]map[string]string
+	}
+	m.SetResult(job.ID, payload{M: map[string]string{"k": "v"}, A: [1]map[string]string{{"k": "v"}}})
+	snap, _ := m.Get(job.ID)
+	p := snap.Result.(payload)
+	p.M["k"] = "tampered"
+	p.A[0]["k"] = "tampered"
+	again, _ := m.Get(job.ID)
+	p2 := again.Result.(payload)
+	if p2.M["k"] != "v" || p2.A[0]["k"] != "v" {
+		t.Fatalf("struct/array Result leaked: %+v", p2)
+	}
+	m.SetResult(job.ID, [1]map[string]string{{"k": "v"}})
+	snap, _ = m.Get(job.ID)
+	arr := snap.Result.([1]map[string]string)
+	arr[0]["k"] = "tampered"
+	again, _ = m.Get(job.ID)
+	if again.Result.([1]map[string]string)[0]["k"] != "v" {
+		t.Fatal("top-level array Result leaked")
+	}
+	type mixed struct {
+		M map[string]string
+		x int
+	}
+	m.SetResult(job.ID, mixed{M: map[string]string{"k": "v"}, x: 1})
+	snap, _ = m.Get(job.ID)
+	if got := snap.Result.(mixed); got.x != 1 || got.M["k"] != "v" {
+		t.Fatalf("unexported-field struct not preserved: %+v", got)
+	}
+}
+
 func TestJobListOrder(t *testing.T) {
 	m := NewJobManager()
 	if list := m.List(); list == nil || len(list) != 0 {
