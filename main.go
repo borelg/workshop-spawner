@@ -72,7 +72,7 @@ func build(cfg config.Config) (*wsd.Client, *inventory.Aggregator, *oc.Manager, 
 	client := wsd.New(socketPath)
 	var git *enrich.Git
 	if cfg.GitEnabled {
-		git = enrich.NewGit(30 * time.Second)
+		git = enrich.NewGit(30*time.Second, cfg.UID, cfg.GID)
 	}
 	var lxd *enrich.LXD
 	if cfg.LXDEnabled {

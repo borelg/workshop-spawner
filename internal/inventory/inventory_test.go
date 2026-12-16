@@ -104,7 +104,7 @@ func TestGitEnrichment(t *testing.T) {
 	fd.Workshops["p1"] = &wsd.Workshops{
 		Workshops: []*wsd.WorkshopInfo{{ProjectID: "p1", Name: "dev", Status: "Stopped"}},
 	}
-	agg := inventory.New(c, enrich.NewGit(0), nil, nil, true, false)
+	agg := inventory.New(c, enrich.NewGit(0, os.Geteuid(), os.Getegid()), nil, nil, true, false)
 	agg.Refresh(context.Background())
 	snap := agg.Snapshot()
 	if len(snap.Entries) != 1 || snap.Entries[0].Git == nil {
@@ -115,7 +115,7 @@ func TestGitEnrichment(t *testing.T) {
 		t.Fatalf("git info: %+v", g)
 	}
 	os.WriteFile(filepath.Join(dir, "f.txt"), []byte("changed"), 0o644)
-	agg2 := inventory.New(c, enrich.NewGit(0), nil, nil, true, false)
+	agg2 := inventory.New(c, enrich.NewGit(0, os.Geteuid(), os.Getegid()), nil, nil, true, false)
 	agg2.Refresh(context.Background())
 	if !agg2.Snapshot().Entries[0].Git.Dirty {
 		t.Fatal("expected dirty repo")
@@ -200,7 +200,7 @@ func TestGitNotARepo(t *testing.T) {
 	fd.Workshops["p1"] = &wsd.Workshops{
 		Workshops: []*wsd.WorkshopInfo{{ProjectID: "p1", Name: "dev", Status: "Stopped"}},
 	}
-	agg := inventory.New(c, enrich.NewGit(0), nil, nil, true, false)
+	agg := inventory.New(c, enrich.NewGit(0, os.Geteuid(), os.Getegid()), nil, nil, true, false)
 	agg.Refresh(context.Background())
 	g := agg.Snapshot().Entries[0].Git
 	if g == nil || g.OK || g.Error == "" {

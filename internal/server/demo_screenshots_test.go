@@ -185,7 +185,7 @@ func TestDemoScreenshots(t *testing.T) {
 }`))
 	ocm := oc.NewManager(client, store, oc.NewNpm(cfg.NPMRegistry, time.Hour))
 	lxd := enrich.NewLXD(lxdSocket, "")
-	agg := inventory.New(client, enrich.NewGit(30*time.Second), lxd, ocm, true, true)
+	agg := inventory.New(client, enrich.NewGit(30*time.Second, os.Geteuid(), os.Getegid()), lxd, ocm, true, true)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	agg.Refresh(ctx)

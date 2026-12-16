@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -23,6 +24,8 @@ type Git struct {
 	cache   map[string]gitEntry
 	warned  map[string]bool
 	ttl     time.Duration
+	uid     int
+	gid     int
 	binOnce sync.Once
 	bin     string
 }
@@ -32,8 +35,8 @@ type gitEntry struct {
 	at   time.Time
 }
 
-func NewGit(ttl time.Duration) *Git {
-	return &Git{cache: make(map[string]gitEntry), warned: make(map[string]bool), ttl: ttl}
+func NewGit(ttl time.Duration, uid, gid int) *Git {
+	return &Git{cache: make(map[string]gitEntry), warned: make(map[string]bool), ttl: ttl, uid: uid, gid: gid}
 }
 
 func (g *Git) binary() string {
@@ -53,12 +56,22 @@ func (g *Git) binary() string {
 	return g.bin
 }
 
+func (g *Git) buildCmd(ctx context.Context, path string, args ...string) *exec.Cmd {
+	full := append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-optional-locks", "-C", path}, args...)
+	cmd := exec.CommandContext(ctx, g.binary(), full...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0")
+	if g.uid != os.Geteuid() {
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			Credential: &syscall.Credential{Uid: uint32(g.uid), Gid: uint32(g.gid), Groups: []uint32{uint32(g.gid)}},
+		}
+	}
+	return cmd
+}
+
 func (g *Git) run(ctx context.Context, path string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	full := append([]string{"-c", "safe.directory=" + path, "-C", path}, args...)
-	cmd := exec.CommandContext(ctx, g.binary(), full...)
-	out, err := cmd.Output()
+	out, err := g.buildCmd(ctx, path, args...).Output()
 	return strings.TrimSpace(string(out)), err
 }
 
