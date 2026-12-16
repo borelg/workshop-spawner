@@ -1,6 +1,8 @@
 package squad_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -290,5 +292,158 @@ func TestBundleInfo(t *testing.T) {
 func TestInstallMissingProject(t *testing.T) {
 	if _, err := squad.Install(filepath.Join(t.TempDir(), "nope"), os.Getuid(), os.Getgid(), squad.FormatV1); err == nil {
 		t.Fatal("expected error for missing project folder")
+	}
+}
+
+func TestInstallRefusesSymlinkedTarget(t *testing.T) {
+	src := t.TempDir()
+	install(t, src, squad.FormatV1)
+	data := read(t, filepath.Join(src, ".opencode", "agent", "critic.md"))
+
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside.md")
+	if err := os.WriteFile(outside, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".opencode", "agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, ".opencode", "agent", "critic.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := squad.Install(dir, os.Getuid(), os.Getgid(), squad.FormatV1); err == nil {
+		t.Fatal("expected refusal for symlinked target file")
+	}
+	if got := read(t, outside); got != data {
+		t.Fatal("symlink target was modified")
+	}
+}
+
+func TestInstallRefusesSymlinkedIntermediate(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(outside, "marker.txt")
+	if err := os.WriteFile(marker, []byte("outside marker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, ".opencode", "agent")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := squad.Install(dir, os.Getuid(), os.Getgid(), squad.FormatV1); err == nil {
+		t.Fatal("expected refusal for symlinked intermediate dir")
+	}
+	if got := read(t, marker); got != "outside marker" {
+		t.Fatal("marker was modified")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "critic.md")); err == nil {
+		t.Fatal("squad file written into symlinked dir")
+	}
+}
+
+func TestUninstallRefusesTraversal(t *testing.T) {
+	base := t.TempDir()
+	proj := filepath.Join(base, "proj")
+	if err := os.Mkdir(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	install(t, proj, squad.FormatV1)
+
+	victim := filepath.Join(base, "victim.txt")
+	content := []byte("precious")
+	if err := os.WriteFile(victim, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	hash := hex.EncodeToString(sum[:])
+
+	mpath := filepath.Join(proj, ".opencode", squad.ManifestRel)
+	var m squad.Manifest
+	if err := json.Unmarshal([]byte(read(t, mpath)), &m); err != nil {
+		t.Fatal(err)
+	}
+	m.Files["../../victim.txt"] = hash
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mpath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = squad.Uninstall(proj)
+	if err == nil {
+		t.Fatal("expected refusal for traversal manifest key")
+	}
+	if !strings.Contains(err.Error(), "../../victim.txt") {
+		t.Fatalf("error should name the invalid key: %v", err)
+	}
+	if got := read(t, victim); got != "precious" {
+		t.Fatal("victim file was deleted or modified")
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".opencode", "agent", "critic.md")); err != nil {
+		t.Fatal("squad file deleted despite refusal")
+	}
+}
+
+func TestUninstallRefusesSymlinkedDir(t *testing.T) {
+	base := t.TempDir()
+	proj := filepath.Join(base, "proj")
+	if err := os.Mkdir(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	install(t, proj, squad.FormatV1)
+	data := read(t, filepath.Join(proj, ".opencode", "agent", "critic.md"))
+	if err := os.RemoveAll(filepath.Join(proj, ".opencode", "agent")); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "critic.md"), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(proj, ".opencode", "agent")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := squad.Uninstall(proj); err == nil {
+		t.Fatal("expected refusal for symlinked manifest dir")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "critic.md")); err != nil {
+		t.Fatal("outside file deleted through symlink")
+	}
+}
+
+func TestUninstallCleanupStaysInProject(t *testing.T) {
+	base := t.TempDir()
+	proj := filepath.Join(base, "proj")
+	if err := os.Mkdir(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	install(t, proj, squad.FormatV1)
+	userFile := filepath.Join(proj, "README.md")
+	if err := os.WriteFile(userFile, []byte("user"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := squad.Uninstall(proj); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(proj); err != nil {
+		t.Fatal("project dir removed by cleanup")
+	}
+	if _, err := os.Stat(base); err != nil {
+		t.Fatal("parent dir removed by cleanup")
+	}
+	if got := read(t, userFile); got != "user" {
+		t.Fatal("user file removed by cleanup")
+	}
+	if _, err := os.Stat(filepath.Join(proj, ".opencode", "agent")); err == nil {
+		t.Fatal("agent dir survived uninstall")
 	}
 }

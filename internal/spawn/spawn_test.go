@@ -101,3 +101,74 @@ func TestPrepareExistingGitignore(t *testing.T) {
 		t.Fatalf("gitignore: %s", gi)
 	}
 }
+
+func TestValidateSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{SpawnRoot: root, UID: os.Getuid(), GID: os.Getgid(), Home: root}
+	if err := os.Symlink(outside, filepath.Join(root, "evil")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(root, "evil"),
+		filepath.Join(root, "evil", "sub"),
+		filepath.Join(root, "link", "proj"),
+	} {
+		req := spawn.Request{Path: path, Name: "dev"}
+		if err := spawn.Validate(cfg, req); err == nil {
+			t.Fatalf("expected rejection for symlink escape: %s", path)
+		}
+	}
+}
+
+func TestPrepareRefusesSymlinkedProjectDir(t *testing.T) {
+	cfg := testConfig(t)
+	real := filepath.Join(cfg.SpawnRoot, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(cfg.SpawnRoot, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Fatal(err)
+	}
+	req := spawn.Request{Path: alias, Name: "dev", Overwrite: true}
+	if _, err := spawn.Prepare(cfg, req); err == nil {
+		t.Fatal("expected refusal for symlinked project dir")
+	}
+	if _, err := os.Stat(filepath.Join(real, "workshop.yaml")); err == nil {
+		t.Fatal("definition written through symlinked project dir")
+	}
+}
+
+func TestPrepareRefusesSymlinkedDefinition(t *testing.T) {
+	cfg := testConfig(t)
+	dir := filepath.Join(cfg.SpawnRoot, "proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(cfg.SpawnRoot, "outside.md")
+	if err := os.WriteFile(outside, []byte("marker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "workshop.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	req := spawn.Request{Path: dir, Name: "dev", Overwrite: true}
+	if _, err := spawn.Prepare(cfg, req); err == nil {
+		t.Fatal("expected refusal for symlinked definition file")
+	}
+	data, err := os.ReadFile(outside)
+	if err != nil || string(data) != "marker" {
+		t.Fatalf("marker overwritten: %v %s", err, data)
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"workshop-spawner/internal/fsafe"
 )
 
 const MaskSentinel = "********"
@@ -24,7 +26,10 @@ func (s *Store) Path() string {
 }
 
 func (s *Store) EnsureDir() error {
-	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+	if err := fsafe.MkdirAll(s.Dir, s.UID, s.GID); err != nil {
+		return err
+	}
+	if err := os.Chmod(s.Dir, 0o700); err != nil {
 		return err
 	}
 	return os.Chown(s.Dir, s.UID, s.GID)
@@ -62,16 +67,16 @@ func (s *Store) Save(raw []byte) error {
 	if err := s.EnsureDir(); err != nil {
 		return err
 	}
-	if old, err := s.Load(); err == nil {
-		_ = os.WriteFile(s.Path()+".bak", old, 0o600)
-		_ = os.Chown(s.Path()+".bak", s.UID, s.GID)
-	}
-	tmp := s.Path() + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	if err := fsafe.CheckPath(s.Path()); err != nil {
 		return err
 	}
-	if err := os.Chown(tmp, s.UID, s.GID); err != nil {
-		os.Remove(tmp)
+	if old, err := s.Load(); err == nil {
+		if err := fsafe.WriteFile(s.Path()+".bak", old, 0o600, s.UID, s.GID); err != nil {
+			return err
+		}
+	}
+	tmp := s.Path() + ".tmp"
+	if err := fsafe.WriteFile(tmp, raw, 0o600, s.UID, s.GID); err != nil {
 		return err
 	}
 	return os.Rename(tmp, s.Path())

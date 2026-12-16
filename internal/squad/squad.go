@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"workshop-spawner/internal/fsafe"
 )
 
 //go:embed assets
@@ -254,29 +256,6 @@ func Status(projectPath string) Info {
 	return Info{Installed: true, Version: m.Version, Format: m.Format, Outdated: m.Version != Version}
 }
 
-func ensureDir(dir string, uid, gid int) error {
-	if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
-		return nil
-	}
-	parent := filepath.Dir(dir)
-	if parent != dir {
-		if err := ensureDir(parent, uid, gid); err != nil {
-			return err
-		}
-	}
-	if err := os.Mkdir(dir, 0o755); err != nil && !os.IsExist(err) {
-		return err
-	}
-	return os.Chown(dir, uid, gid)
-}
-
-func writeFileChown(path string, data []byte, mode os.FileMode, uid, gid int) error {
-	if err := os.WriteFile(path, data, mode); err != nil {
-		return err
-	}
-	return os.Chown(path, uid, gid)
-}
-
 func Install(projectPath string, uid, gid int, format Format) (Result, error) {
 	if fi, err := os.Stat(projectPath); err != nil || !fi.IsDir() {
 		return Result{}, fmt.Errorf("project folder not accessible: %s", projectPath)
@@ -311,10 +290,10 @@ func Install(projectPath string, uid, gid int, format Format) (Result, error) {
 	written := 0
 	for rel, data := range files {
 		path := filepath.Join(root, rel)
-		if err := ensureDir(filepath.Dir(path), uid, gid); err != nil {
+		if err := fsafe.MkdirAll(filepath.Dir(path), uid, gid); err != nil {
 			return Result{}, err
 		}
-		if err := writeFileChown(path, data, 0o644, uid, gid); err != nil {
+		if err := fsafe.WriteFile(path, data, 0o644, uid, gid); err != nil {
 			return Result{}, err
 		}
 		written++
@@ -334,7 +313,7 @@ func Install(projectPath string, uid, gid int, format Format) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if err := writeFileChown(filepath.Join(root, ManifestRel), append(mdata, '\n'), 0o644, uid, gid); err != nil {
+	if err := fsafe.WriteFile(filepath.Join(root, ManifestRel), append(mdata, '\n'), 0o644, uid, gid); err != nil {
 		return Result{}, err
 	}
 	sort.Strings(adopted)
@@ -347,10 +326,29 @@ func Uninstall(projectPath string) (Result, error) {
 		return Result{}, fmt.Errorf("coding squad is not installed in %s", projectPath)
 	}
 	root := filepath.Join(projectPath, ".opencode")
+	paths := make(map[string]string, len(m.Files))
+	var invalid []string
+	for rel := range m.Files {
+		p, err := fsafe.RelContained(root, rel)
+		if err != nil {
+			invalid = append(invalid, rel)
+			continue
+		}
+		paths[rel] = p
+	}
+	if len(invalid) > 0 {
+		sort.Strings(invalid)
+		return Result{}, fmt.Errorf("refusing to uninstall: unsafe manifest paths: %s", strings.Join(invalid, ", "))
+	}
+	for _, p := range paths {
+		if err := fsafe.CheckPath(p); err != nil {
+			return Result{}, err
+		}
+	}
 	res := Result{}
 	var dirs []string
 	for rel, hash := range m.Files {
-		path := filepath.Join(root, rel)
+		path := paths[rel]
 		cur, err := os.ReadFile(path)
 		if err != nil {
 			continue
@@ -369,6 +367,9 @@ func Uninstall(projectPath string) (Result, error) {
 	seen := map[string]bool{}
 	for _, d := range dirs {
 		for d != root && !seen[d] {
+			if !strings.HasPrefix(d, root+string(filepath.Separator)) {
+				break
+			}
 			seen[d] = true
 			if entries, err := os.ReadDir(d); err == nil && len(entries) == 0 {
 				_ = os.Remove(d)

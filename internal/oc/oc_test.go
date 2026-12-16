@@ -86,6 +86,97 @@ func TestStoreSaveLoad(t *testing.T) {
 	}
 }
 
+func TestSaveRefusesSymlinkedConfig(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "central")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside.json")
+	if err := os.WriteFile(outside, []byte(`{"marker":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "opencode.json")); err != nil {
+		t.Fatal(err)
+	}
+	store := oc.NewStore(dir, os.Getuid(), os.Getgid())
+	if err := store.Save([]byte(sampleConfig)); err == nil {
+		t.Fatal("expected refusal for symlinked config file")
+	}
+	data, err := os.ReadFile(outside)
+	if err != nil || string(data) != `{"marker":true}` {
+		t.Fatalf("symlink target modified: %v %s", err, data)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "opencode.json.bak")); err == nil {
+		t.Fatal("symlinked config content copied into backup")
+	}
+}
+
+func TestSaveRefusesSymlinkedTmp(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "central")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside.json")
+	if err := os.WriteFile(outside, []byte(`{"marker":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "opencode.json.tmp")); err != nil {
+		t.Fatal(err)
+	}
+	store := oc.NewStore(dir, os.Getuid(), os.Getgid())
+	if err := store.Save([]byte(sampleConfig)); err == nil {
+		t.Fatal("expected refusal for symlinked tmp file")
+	}
+	data, err := os.ReadFile(outside)
+	if err != nil || string(data) != `{"marker":true}` {
+		t.Fatalf("symlink target modified: %v %s", err, data)
+	}
+}
+
+func TestSaveRefusesSymlinkedBackup(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "central")
+	store := oc.NewStore(dir, os.Getuid(), os.Getgid())
+	if err := store.Save([]byte(sampleConfig)); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "outside.bak")
+	if err := os.WriteFile(outside, []byte("marker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "opencode.json.bak")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save([]byte(`{"provider":{}}`)); err == nil {
+		t.Fatal("expected refusal for symlinked backup file")
+	}
+	data, err := os.ReadFile(outside)
+	if err != nil || string(data) != "marker" {
+		t.Fatalf("symlink target modified: %v %s", err, data)
+	}
+}
+
+func TestSaveRefusesSymlinkedDir(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	store := oc.NewStore(link, os.Getuid(), os.Getgid())
+	if err := store.Save([]byte(sampleConfig)); err == nil {
+		t.Fatal("expected refusal for symlinked config dir")
+	}
+	if _, err := os.Stat(filepath.Join(real, "opencode.json")); err == nil {
+		t.Fatal("config written through symlinked dir")
+	}
+}
+
 func TestNpmLatest(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

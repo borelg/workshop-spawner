@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"workshop-spawner/internal/config"
+	"workshop-spawner/internal/fsafe"
 )
 
 var (
@@ -40,8 +41,15 @@ func Validate(cfg config.Config, req Request) error {
 	if req.Path == "" || !filepath.IsAbs(req.Path) {
 		return fmt.Errorf("project path must be absolute")
 	}
-	clean := filepath.Clean(req.Path)
-	rel, err := filepath.Rel(cfg.SpawnRoot, clean)
+	root, err := resolveSymlinks(filepath.Clean(cfg.SpawnRoot))
+	if err != nil {
+		return fmt.Errorf("spawn root not accessible: %w", err)
+	}
+	clean, err := resolveSymlinks(filepath.Clean(req.Path))
+	if err != nil {
+		return fmt.Errorf("project path not accessible: %w", err)
+	}
+	rel, err := filepath.Rel(root, clean)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("project path must be inside %s", cfg.SpawnRoot)
 	}
@@ -57,6 +65,23 @@ func Validate(cfg config.Config, req Request) error {
 		}
 	}
 	return nil
+}
+
+func resolveSymlinks(path string) (string, error) {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved, nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return "", fmt.Errorf("path not accessible: %s", path)
+	}
+	resolvedParent, err := resolveSymlinks(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolvedParent, filepath.Base(path)), nil
 }
 
 func RenderYAML(req Request) string {
@@ -95,26 +120,16 @@ func Prepare(cfg config.Config, req Request) (string, error) {
 			return "", fmt.Errorf("%s/.workshop already exists (enable overwrite to replace)", dir)
 		}
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := fsafe.MkdirAll(dir, cfg.UID, cfg.GID); err != nil {
 		return "", err
 	}
-	if err := os.Chown(dir, cfg.UID, cfg.GID); err != nil {
-		return "", err
-	}
-	if err := writeFileChown(defPath, []byte(RenderYAML(req)), 0o644, cfg.UID, cfg.GID); err != nil {
+	if err := fsafe.WriteFile(defPath, []byte(RenderYAML(req)), 0o644, cfg.UID, cfg.GID); err != nil {
 		return "", err
 	}
 	if err := ensureGitignore(dir, cfg.UID, cfg.GID); err != nil {
 		return "", err
 	}
 	return defPath, nil
-}
-
-func writeFileChown(path string, data []byte, mode os.FileMode, uid, gid int) error {
-	if err := os.WriteFile(path, data, mode); err != nil {
-		return err
-	}
-	return os.Chown(path, uid, gid)
 }
 
 func ensureGitignore(dir string, uid, gid int) error {
@@ -130,5 +145,5 @@ func ensureGitignore(dir string, uid, gid int) error {
 		updated += "\n"
 	}
 	updated += ".workshop.lock\n"
-	return writeFileChown(path, []byte(updated), 0o644, uid, gid)
+	return fsafe.WriteFile(path, []byte(updated), 0o644, uid, gid)
 }
