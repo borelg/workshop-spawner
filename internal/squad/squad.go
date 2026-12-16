@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"workshop-spawner/internal/fsafe"
@@ -349,16 +351,37 @@ func Uninstall(projectPath string) (Result, error) {
 	var dirs []string
 	for rel, hash := range m.Files {
 		path := paths[rel]
-		cur, err := os.ReadFile(path)
+		dirfd, base, err := fsafe.OpenParent(path)
 		if err != nil {
-			continue
+			if err == syscall.ENOENT {
+				continue
+			}
+			return res, err
+		}
+		fd, err := syscall.Openat(dirfd, base, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			syscall.Close(dirfd)
+			if err == syscall.ENOENT {
+				continue
+			}
+			return res, err
+		}
+		f := os.NewFile(uintptr(fd), base)
+		cur, readErr := io.ReadAll(f)
+		f.Close()
+		if readErr != nil {
+			syscall.Close(dirfd)
+			return res, readErr
 		}
 		if sha256hex(cur) != hash {
+			syscall.Close(dirfd)
 			res.Kept = append(res.Kept, rel)
 			continue
 		}
-		if err := os.Remove(path); err != nil {
-			return res, err
+		unlinkErr := syscall.Unlinkat(dirfd, base)
+		syscall.Close(dirfd)
+		if unlinkErr != nil {
+			return res, unlinkErr
 		}
 		res.Removed++
 		dirs = append(dirs, filepath.Dir(path))
@@ -371,13 +394,15 @@ func Uninstall(projectPath string) (Result, error) {
 				break
 			}
 			seen[d] = true
-			if entries, err := os.ReadDir(d); err == nil && len(entries) == 0 {
-				_ = os.Remove(d)
+			if entries, err := fsafe.ReadDirNames(d); err == nil && len(entries) == 0 {
+				_ = fsafe.RemoveDir(d)
 			}
 			d = filepath.Dir(d)
 		}
 	}
-	_ = os.Remove(filepath.Join(root, ManifestRel))
+	if err := fsafe.Remove(filepath.Join(root, ManifestRel)); err != nil {
+		return res, err
+	}
 	sort.Strings(res.Kept)
 	return res, nil
 }

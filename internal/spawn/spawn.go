@@ -43,15 +43,15 @@ func Validate(cfg config.Config, req Request) error {
 	}
 	root, err := resolveSymlinks(filepath.Clean(cfg.SpawnRoot))
 	if err != nil {
-		return fmt.Errorf("spawn root not accessible: %w", err)
+		return fmt.Errorf("spawn root must be accessible and must not traverse symlinks: %w", err)
 	}
 	clean, err := resolveSymlinks(filepath.Clean(req.Path))
 	if err != nil {
-		return fmt.Errorf("project path not accessible: %w", err)
+		return fmt.Errorf("project path must be accessible and must not traverse symlinks: %w", err)
 	}
 	rel, err := filepath.Rel(root, clean)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("project path must be inside %s", cfg.SpawnRoot)
+		return fmt.Errorf("project path must be inside %s and must not traverse symlinks", cfg.SpawnRoot)
 	}
 	if req.Base != "" && !baseRe.MatchString(req.Base) {
 		return fmt.Errorf("invalid base %q", req.Base)

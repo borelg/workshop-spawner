@@ -26,17 +26,11 @@ func (s *Store) Path() string {
 }
 
 func (s *Store) EnsureDir() error {
-	if err := fsafe.MkdirAll(s.Dir, s.UID, s.GID); err != nil {
-		return err
-	}
-	if err := os.Chmod(s.Dir, 0o700); err != nil {
-		return err
-	}
-	return os.Chown(s.Dir, s.UID, s.GID)
+	return fsafe.EnsureDirMode(s.Dir, 0o700, s.UID, s.GID)
 }
 
 func (s *Store) Load() ([]byte, error) {
-	return os.ReadFile(s.Path())
+	return fsafe.ReadFile(s.Path())
 }
 
 func (s *Store) Exists() bool {
@@ -79,7 +73,7 @@ func (s *Store) Save(raw []byte) error {
 	if err := fsafe.WriteFile(tmp, raw, 0o600, s.UID, s.GID); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.Path())
+	return fsafe.Rename(tmp, s.Path())
 }
 
 func maskWalk(v any) {
