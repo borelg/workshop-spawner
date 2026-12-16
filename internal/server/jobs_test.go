@@ -215,6 +215,92 @@ func TestJobCancel(t *testing.T) {
 	}
 }
 
+func TestJobRegisterCancelAfterCancel(t *testing.T) {
+	m := NewJobManager()
+	job := m.New("spawn", []string{"a", "b"})
+	if !m.Cancel(job.ID) {
+		t.Fatal("Cancel returned false")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.RegisterCancel(job.ID, cancel)
+	select {
+	case <-ctx.Done():
+	default:
+		t.Fatal("RegisterCancel on already-cancelled job did not invoke cancel")
+	}
+	workerStopped := func() bool { return ctx.Err() != nil }
+	if !workerStopped() {
+		t.Fatal("worker ctx gate did not stop after late RegisterCancel")
+	}
+	snap, _ := m.Get(job.ID)
+	if snap.Status != "error" || snap.Error != "cancelled" {
+		t.Fatalf("late RegisterCancel changed job state: %s %q", snap.Status, snap.Error)
+	}
+	j2 := m.New("spawn", []string{"a"})
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	m.RegisterCancel(j2.ID, cancel2)
+	if ctx2.Err() != nil {
+		t.Fatal("RegisterCancel on running job invoked cancel")
+	}
+}
+
+func TestJobStepSetResultAfterTerminal(t *testing.T) {
+	m := NewJobManager()
+	job := m.New("spawn", []string{"a", "b"})
+	m.Step(job.ID, "a", "running", "")
+	m.Cancel(job.ID)
+	m.Step(job.ID, "a", "done", "late")
+	m.Step(job.ID, "b", "running", "")
+	m.SetResult(job.ID, map[string]any{"late": true})
+	snap, _ := m.Get(job.ID)
+	if snap.Steps[0].Status != "error" || snap.Steps[0].Detail != "" {
+		t.Fatalf("late Step flipped cancelled step: %+v", snap.Steps[0])
+	}
+	if snap.Steps[1].Status != "pending" {
+		t.Fatalf("late Step started pending step: %+v", snap.Steps[1])
+	}
+	if snap.Result != nil {
+		t.Fatalf("late SetResult stored on cancelled job: %v", snap.Result)
+	}
+	j2 := m.New("spawn", []string{"a"})
+	m.Finish(j2.ID, nil)
+	m.Step(j2.ID, "a", "done", "late")
+	m.SetResult(j2.ID, "late")
+	snap2, _ := m.Get(j2.ID)
+	if snap2.Steps[0].Status != "pending" || snap2.Result != nil {
+		t.Fatalf("late mutation after Finish: %+v result=%v", snap2.Steps[0], snap2.Result)
+	}
+}
+
+func TestJobPruneCapRunningCancelInvoked(t *testing.T) {
+	m := NewJobManager()
+	ctxs := make([]context.Context, 501)
+	ids := make([]string, 501)
+	for i := 0; i < 501; i++ {
+		j := m.New("spawn", []string{"a"})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		m.RegisterCancel(j.ID, cancel)
+		ctxs[i], ids[i] = ctx, j.ID
+	}
+	if ctxs[0].Err() == nil {
+		t.Fatal("evicted running job's cancel was not invoked")
+	}
+	if _, ok := m.Get(ids[0]); ok {
+		t.Fatal("oldest running job not evicted at cap")
+	}
+	if n := len(m.List()); n != 500 {
+		t.Fatalf("hard cap: %d jobs", n)
+	}
+	for i := 1; i < 501; i++ {
+		if ctxs[i].Err() != nil {
+			t.Fatalf("non-evicted job %d cancelled", i)
+		}
+	}
+}
+
 func TestJobPrune(t *testing.T) {
 	m := NewJobManager()
 	oldDone := m.New("spawn", []string{"a"})

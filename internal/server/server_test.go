@@ -653,6 +653,164 @@ func TestJobsCancelStopsSpawn(t *testing.T) {
 	}
 }
 
+func stallFakeDaemon(t *testing.T, env *testEnv) func() {
+	t.Helper()
+	pr, pw := io.Pipe()
+	stall := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", env.client.SocketPath())
+		},
+	}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req, _ := http.NewRequest("POST", "http://localhost/v1/projects", pr)
+		if rsp, err := stall.Do(req); err == nil {
+			rsp.Body.Close()
+		}
+	}()
+	release := func() {
+		pw.Close()
+		pr.Close()
+		<-done
+	}
+	t.Cleanup(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		_, err := env.client.SysInfo(ctx)
+		cancel()
+		if err != nil {
+			return release
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fake daemon did not stall")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func jobStep(t *testing.T, steps []any, name string) map[string]any {
+	t.Helper()
+	for _, s := range steps {
+		sm := s.(map[string]any)
+		if sm["name"] == name {
+			return sm
+		}
+	}
+	t.Fatalf("step %q not found: %v", name, steps)
+	return nil
+}
+
+func TestSpawnImmediateCancelNoLaunch(t *testing.T) {
+	env := newTestEnv(t, nil)
+	release := stallFakeDaemon(t, env)
+	changesBefore := len(env.fd.Changes)
+	path := filepath.Join(env.cfg.SpawnRoot, "immcancel")
+	body := fmt.Sprintf(`{"path":%q,"name":"dev","base":"ubuntu@24.04"}`, path)
+	rsp, data := env.do(t, "POST", "/api/spawn", body, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("spawn: %d %v", rsp.StatusCode, data)
+	}
+	jobID := data["jobId"].(string)
+	rsp, data = env.do(t, "POST", "/api/jobs/"+jobID+"/cancel", "{}", false)
+	if rsp.StatusCode != 200 || data["ok"] != true {
+		t.Fatalf("immediate cancel: %d %v", rsp.StatusCode, data)
+	}
+	release()
+	time.Sleep(300 * time.Millisecond)
+	job := waitForJob(t, env, jobID)
+	if job["status"] != "error" || job["error"] != "cancelled" {
+		t.Fatalf("immediately cancelled spawn: %v", job)
+	}
+	steps := job["steps"].([]any)
+	for _, name := range []string{"launch", "config", "opencode", "squad"} {
+		if st := jobStep(t, steps, name); st["status"] != "pending" {
+			t.Fatalf("step %s progressed after immediate cancel: %v", name, st)
+		}
+	}
+	if env.fd.LastAction != nil {
+		t.Fatalf("workshop action posted after immediate cancel: %v", env.fd.LastAction)
+	}
+	if n := len(env.fd.Changes); n != changesBefore {
+		t.Fatalf("cancelled spawn created daemon changes: before=%d after=%d", changesBefore, n)
+	}
+}
+
+func TestApplyConfigMultiTargetCancel(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.fd.Workshops["p1"].Workshops = append(env.fd.Workshops["p1"].Workshops, &wsd.WorkshopInfo{
+		ProjectID: "p1", Name: "dev2", Base: "ubuntu@24.04", Status: "Running",
+		Sdks: []*wsd.Sdk{{Name: "opencode"}},
+	})
+	env.do(t, "POST", "/api/refresh", "{}", false)
+	release := stallFakeDaemon(t, env)
+	rsp, data := env.do(t, "POST", "/api/opencode/apply", `{"all":true}`, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("apply: %d %v", rsp.StatusCode, data)
+	}
+	jobID := data["jobId"].(string)
+	deadline := time.Now().Add(5 * time.Second)
+	var first string
+	for {
+		_, d := env.do(t, "GET", "/api/jobs/"+jobID, "", false)
+		job := d["job"].(map[string]any)
+		steps := job["steps"].([]any)
+		if len(steps) != 2 {
+			t.Fatalf("expected 2 targets: %v", steps)
+		}
+		for _, s := range steps {
+			sm := s.(map[string]any)
+			if sm["status"] == "running" {
+				first = sm["name"].(string)
+			}
+		}
+		if first != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no target started: %v", job)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	second := "dev"
+	if first == "dev" {
+		second = "dev2"
+	}
+	rsp, data = env.do(t, "POST", "/api/jobs/"+jobID+"/cancel", "{}", false)
+	if rsp.StatusCode != 200 || data["ok"] != true {
+		t.Fatalf("cancel: %d %v", rsp.StatusCode, data)
+	}
+	release()
+	time.Sleep(300 * time.Millisecond)
+	syncCtx, syncCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer syncCancel()
+	if _, err := env.client.SysInfo(syncCtx); err != nil {
+		t.Fatalf("fake sync after release: %v", err)
+	}
+	job := waitForJob(t, env, jobID)
+	if job["status"] != "error" || job["error"] != "cancelled" {
+		t.Fatalf("cancelled apply job: %v", job)
+	}
+	steps := job["steps"].([]any)
+	if st := jobStep(t, steps, second); st["status"] != "pending" {
+		t.Fatalf("second target touched after cancel: %v", st)
+	}
+	if st := jobStep(t, steps, first); st["status"] != "error" {
+		t.Fatalf("first target step after cancel: %v", st)
+	}
+	if env.fd.LastRemount != nil {
+		t.Fatalf("remount happened after cancel: %v", env.fd.LastRemount)
+	}
+	if la := env.fd.LastAction; la != nil {
+		for _, n := range la["names"].([]any) {
+			if n == second {
+				t.Fatalf("action targeted second workshop after cancel: %v", la)
+			}
+		}
+	}
+}
+
 func TestSettingsAPI(t *testing.T) {
 	env := newTestEnv(t, nil)
 	rsp, data := env.do(t, "GET", "/api/settings", "", false)

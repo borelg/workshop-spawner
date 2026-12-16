@@ -43,7 +43,6 @@ func NewJobManager() *JobManager {
 
 func (m *JobManager) New(kind string, steps []string) *Job {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.next++
 	id := time.Now().Format("20060102") + "-" + strconv.Itoa(m.next)
 	job := &Job{ID: id, Kind: kind, Status: "running", CreatedAt: time.Now()}
@@ -51,11 +50,16 @@ func (m *JobManager) New(kind string, steps []string) *Job {
 		job.Steps = append(job.Steps, Step{Name: s, Status: "pending"})
 	}
 	m.jobs[id] = job
-	m.pruneLocked(time.Now())
+	orphans := m.pruneLocked(time.Now())
+	m.mu.Unlock()
+	for _, cancel := range orphans {
+		cancel()
+	}
 	return job
 }
 
-func (m *JobManager) pruneLocked(now time.Time) {
+func (m *JobManager) pruneLocked(now time.Time) []context.CancelFunc {
+	var orphans []context.CancelFunc
 	for id, j := range m.jobs {
 		if j.Status != "running" && now.Sub(j.CreatedAt) > time.Hour {
 			delete(m.jobs, id)
@@ -80,9 +84,15 @@ func (m *JobManager) pruneLocked(now time.Time) {
 				}
 			}
 		}
+		if j := m.jobs[oldest]; j.Status == "running" {
+			if cancel := m.cancels[oldest]; cancel != nil {
+				orphans = append(orphans, cancel)
+			}
+		}
 		delete(m.jobs, oldest)
 		delete(m.cancels, oldest)
 	}
+	return orphans
 }
 
 func (m *JobManager) List() []Job {
@@ -98,8 +108,13 @@ func (m *JobManager) List() []Job {
 
 func (m *JobManager) RegisterCancel(id string, cancel context.CancelFunc) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.cancels[id] = cancel
+	job, ok := m.jobs[id]
+	late := !ok || job.Status != "running"
+	m.mu.Unlock()
+	if late {
+		cancel()
+	}
 }
 
 func (m *JobManager) Cancel(id string) bool {
@@ -169,6 +184,9 @@ func copyValue(v reflect.Value) reflect.Value {
 		if v.IsNil() {
 			return v
 		}
+		// Keys are kept as-is: JSON payloads use string keys. Pointer or
+		// TextMarshaler keys are unsupported; copying them would break
+		// lookup identity.
 		out := reflect.MakeMapWithSize(v.Type(), v.Len())
 		iter := v.MapRange()
 		for iter.Next() {
@@ -227,7 +245,7 @@ func (m *JobManager) Step(id, name, status, detail string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	job, ok := m.jobs[id]
-	if !ok {
+	if !ok || job.Status != "running" {
 		return
 	}
 	for i := range job.Steps {
@@ -242,7 +260,7 @@ func (m *JobManager) Step(id, name, status, detail string) {
 func (m *JobManager) SetResult(id string, result any) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if job, ok := m.jobs[id]; ok {
+	if job, ok := m.jobs[id]; ok && job.Status == "running" {
 		job.Result = result
 	}
 }
