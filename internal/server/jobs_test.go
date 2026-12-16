@@ -73,6 +73,47 @@ func TestJobGetDeepCopy(t *testing.T) {
 	}
 }
 
+func TestJobGetDeepCopyTypedResult(t *testing.T) {
+	m := NewJobManager()
+	job := m.New("spawn", []string{"a"})
+	m.SetResult(job.ID, map[string]any{
+		"typedMap":   map[string]string{"k": "v"},
+		"typedSlice": []map[string]string{{"k": "v"}},
+		"ptr":        &map[string]string{"k": "v"},
+		"iface":      map[int]any{1: map[string]string{"k": "v"}},
+	})
+	snap, _ := m.Get(job.ID)
+	res := snap.Result.(map[string]any)
+	res["typedMap"].(map[string]string)["k"] = "tampered"
+	res["typedSlice"].([]map[string]string)[0]["k"] = "tampered"
+	(*res["ptr"].(*map[string]string))["k"] = "tampered"
+	res["iface"].(map[int]any)[1].(map[string]string)["k"] = "tampered"
+	again, _ := m.Get(job.ID)
+	r2 := again.Result.(map[string]any)
+	if r2["typedMap"].(map[string]string)["k"] != "v" {
+		t.Fatalf("typed map leaked: %v", r2["typedMap"])
+	}
+	if r2["typedSlice"].([]map[string]string)[0]["k"] != "v" {
+		t.Fatalf("typed slice leaked: %v", r2["typedSlice"])
+	}
+	if (*r2["ptr"].(*map[string]string))["k"] != "v" {
+		t.Fatalf("pointer payload leaked: %v", r2["ptr"])
+	}
+	if r2["iface"].(map[int]any)[1].(map[string]string)["k"] != "v" {
+		t.Fatalf("interface payload leaked: %v", r2["iface"])
+	}
+	m.SetResult(job.ID, map[string]string(nil))
+	snap, _ = m.Get(job.ID)
+	if tm, ok := snap.Result.(map[string]string); !ok || tm != nil {
+		t.Fatalf("typed nil map not preserved: %#v", snap.Result)
+	}
+	m.SetResult(job.ID, nil)
+	snap, _ = m.Get(job.ID)
+	if snap.Result != nil {
+		t.Fatalf("nil Result not preserved: %#v", snap.Result)
+	}
+}
+
 func TestJobListOrder(t *testing.T) {
 	m := NewJobManager()
 	if list := m.List(); list == nil || len(list) != 0 {
