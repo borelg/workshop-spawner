@@ -90,3 +90,10 @@ test("backoffDelay works without a seed argument", () => {
   const d = backoffDelay(0);
   assert.ok(d >= 800 && d <= 1200);
 });
+
+test("backoffDelay clamps negative attempts to attempt 0", () => {
+  for (const seed of [0, 42, 999999]) {
+    assert.equal(backoffDelay(-1, seed), backoffDelay(0, seed));
+    assert.equal(backoffDelay(-20, seed), backoffDelay(0, seed));
+  }
+});

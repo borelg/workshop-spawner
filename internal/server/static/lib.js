@@ -17,7 +17,7 @@ function statusLabel(key) {
 }
 
 function backoffDelay(attempt, jitterSeed) {
-  const base = Math.min(30000, 1000 * Math.pow(2, attempt));
+  const base = Math.min(30000, 1000 * Math.pow(2, Math.max(0, attempt)));
   let t = ((jitterSeed === undefined ? 0 : jitterSeed) >>> 0) + 0x6D2B79F5;
   t = Math.imul(t ^ (t >>> 15), t | 1);
   t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
