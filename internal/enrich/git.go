@@ -56,6 +56,11 @@ func (g *Git) binary() string {
 	return g.bin
 }
 
+// Residual risk (accepted): repo-configured clean/textconv filters still
+// execute during enrichment, but only as the workshop user — the credential
+// drop closes the root boundary. This is the same trust class as editors/IDEs
+// opening a hostile repo. fsmonitor/hooksPath hooks and system/global config
+// are disabled below. To be documented in docs/security.md (T16).
 func (g *Git) buildCmd(ctx context.Context, path string, args ...string) *exec.Cmd {
 	full := append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "--no-optional-locks", "-C", path}, args...)
 	cmd := exec.CommandContext(ctx, g.binary(), full...)
@@ -71,7 +76,23 @@ func (g *Git) buildCmd(ctx context.Context, path string, args ...string) *exec.C
 func (g *Git) run(ctx context.Context, path string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := g.buildCmd(ctx, path, args...).Output()
+	cmd := g.buildCmd(ctx, path, args...)
+	// Bound wall time even when orphaned grandchildren hold the output pipes:
+	// run in a dedicated process group, kill the whole group on cancellation,
+	// and stop waiting for pipe EOF shortly after.
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
+	cmd.WaitDelay = time.Second
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	out, err := cmd.Output()
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -86,10 +107,7 @@ func (g *Git) Info(ctx context.Context, path string) GitInfo {
 	info := GitInfo{}
 	branch, err := g.run(ctx, path, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
-		info.Error = err.Error()
-		if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
-			info.Error = strings.TrimSpace(string(ee.Stderr))
-		}
+		info.Error = errReason(err)
 		g.mu.Lock()
 		if !g.warned[path] {
 			g.warned[path] = true
@@ -104,11 +122,20 @@ func (g *Git) Info(ctx context.Context, path string) GitInfo {
 	if remote, err := g.run(ctx, path, "remote", "get-url", "origin"); err == nil {
 		info.Remote = remote
 	}
-	if status, err := g.run(ctx, path, "status", "--porcelain"); err == nil && status != "" {
+	if status, err := g.run(ctx, path, "status", "--porcelain"); err != nil {
+		info.Error = "status unavailable: " + errReason(err)
+	} else if status != "" {
 		info.Dirty = true
 	}
 	g.store(path, info)
 	return info
+}
+
+func errReason(err error) string {
+	if ee, ok := err.(*exec.ExitError); ok && len(ee.Stderr) > 0 {
+		return strings.TrimSpace(string(ee.Stderr))
+	}
+	return err.Error()
 }
 
 func (g *Git) store(path string, info GitInfo) {

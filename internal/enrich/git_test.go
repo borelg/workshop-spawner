@@ -2,9 +2,11 @@ package enrich
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -103,7 +105,7 @@ func TestGitNormalRepo(t *testing.T) {
 	runGit(t, dir, "remote", "add", "origin", "https://example.com/repo.git")
 	g := NewGit(0, os.Geteuid(), os.Getegid())
 	info := g.Info(context.Background(), dir)
-	if !info.OK || info.Branch != "main" || info.Remote != "https://example.com/repo.git" || info.Dirty {
+	if !info.OK || info.Branch != "main" || info.Remote != "https://example.com/repo.git" || info.Dirty || info.Error != "" {
 		t.Fatalf("clean repo info: %+v", info)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("changed\n"), 0o644); err != nil {
@@ -161,5 +163,75 @@ func TestGitBuildCmdNoDropForSameUser(t *testing.T) {
 	cmd := g.buildCmd(context.Background(), t.TempDir(), "status", "--porcelain")
 	if cmd.SysProcAttr != nil {
 		t.Fatalf("expected no privilege drop when uid == euid, got %+v", cmd.SysProcAttr)
+	}
+}
+
+// procAlive reports whether pid is still running; zombies count as dead.
+func procAlive(pid int) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "State:") {
+			f := strings.Fields(line)
+			return len(f) > 1 && f[1] != "Z" && f[1] != "X"
+		}
+	}
+	return false
+}
+
+func TestGitRunKillsOrphanedChildren(t *testing.T) {
+	stubDir := t.TempDir()
+	pidFile := filepath.Join(t.TempDir(), "orphan.pid")
+	// The orphan redirects its output so it cannot hold the result pipes:
+	// only a process-group kill can stop it before its natural exit.
+	stub := "#!/bin/sh\nsleep 30 >/dev/null 2>&1 &\necho $! > " + pidFile + "\nexec sleep 10\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "git"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	info := NewGit(0, os.Geteuid(), os.Getegid()).Info(ctx, t.TempDir())
+	if info.OK || info.Error == "" {
+		t.Fatalf("expected timeout error, got %+v", info)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("run not bounded by context: %v", time.Since(start))
+	}
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("stub did not record orphan pid: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10 && procAlive(pid); i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if procAlive(pid) {
+		t.Fatalf("orphaned child %d survived context cancellation (no process-group kill)", pid)
+	}
+}
+
+func TestGitStatusFailureSurfaced(t *testing.T) {
+	stubDir := t.TempDir()
+	stub := "#!/bin/sh\ncase \"$*\" in\n*\" status \"*) echo 'status broke' >&2; exit 3;;\n*rev-parse*) echo main;;\n*) exit 0;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "git"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	info := NewGit(0, os.Geteuid(), os.Getegid()).Info(context.Background(), t.TempDir())
+	if !info.OK || info.Branch != "main" {
+		t.Fatalf("branch must survive a status failure: %+v", info)
+	}
+	if !strings.Contains(info.Error, "status unavailable") {
+		t.Fatalf("status failure must surface in Error, got %+v", info)
+	}
+	if info.Dirty {
+		t.Fatalf("failed status must not claim dirty: %+v", info)
 	}
 }
