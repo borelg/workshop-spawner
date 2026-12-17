@@ -12,6 +12,7 @@
   <span class="spacer"></span>
   <button id="btn-apply-all" class="secondary">Apply config to all</button>
   <button id="btn-upgrade-all" class="secondary">Update all opencode</button>
+  <button id="btn-squad-all" class="secondary">Install squad on all</button>
   <a class="button primary" href="/spawn">Spawn workshop</a>
 </div>
 <div id="daemon-error" class="banner error hidden"></div>
@@ -20,18 +21,22 @@
   <span id="meta-info" class="muted"></span>
   <button id="refresh-now" class="link">Refresh now</button>
 </div>
-<div class="table-wrap">
+<div class="table-wrap" id="workshops-wrap">
 <table id="workshops" aria-label="Workshops">
   <thead>
     <tr>
-      <th>Workshop</th><th>Project folder</th><th>Status</th><th>SDKs</th>
-      <th>opencode</th><th>Git</th><th>Resources</th><th>Last used</th>
+      <th class="select-cell"><input type="checkbox" id="select-all" aria-label="Select all visible workshops"></th>
+      <th data-sort="name" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="name">Workshop<span class="sort-ind" aria-hidden="true"></span></button></th>
+      <th>Project folder</th>
+      <th data-sort="status" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="status">Status<span class="sort-ind" aria-hidden="true"></span></button></th>
+      <th>SDKs</th><th>opencode</th><th>Git</th><th>Resources</th>
+      <th data-sort="lastUsed" aria-sort="none"><button type="button" class="sort-btn" data-sort-key="lastUsed">Last used<span class="sort-ind" aria-hidden="true"></span></button></th>
     </tr>
   </thead>
   <tbody>
-    <tr><td colspan="8"><span class="sr-only">Loading workshops…</span><div class="skeleton" style="width:70%"></div></td></tr>
-    <tr><td colspan="8"><div class="skeleton" style="width:55%"></div></td></tr>
-    <tr><td colspan="8"><div class="skeleton" style="width:62%"></div></td></tr>
+    <tr><td colspan="9"><span class="sr-only">Loading workshops…</span><div class="skeleton" style="width:70%"></div></td></tr>
+    <tr><td colspan="9"><div class="skeleton" style="width:55%"></div></td></tr>
+    <tr><td colspan="9"><div class="skeleton" style="width:62%"></div></td></tr>
   </tbody>
 </table>
 </div>

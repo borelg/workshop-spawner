@@ -87,6 +87,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/workshops/{pid}/{name}/devices/attach", s.apiDeviceAttach)
 	mux.HandleFunc("POST /api/workshops/{pid}/{name}/devices/detach", s.apiDeviceDetach)
 	mux.HandleFunc("POST /api/workshops/{pid}/{name}/devices/make-safe", s.apiDeviceMakeSafe)
+	mux.HandleFunc("POST /api/orphans/{name}/remove", s.apiOrphanRemove)
 	mux.HandleFunc("GET /api/changes/{id}", s.apiChange)
 	mux.HandleFunc("POST /api/changes/{id}/abort", s.apiAbortChange)
 	mux.HandleFunc("GET /api/sdks/find", s.apiFindSdks)

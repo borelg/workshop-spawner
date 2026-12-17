@@ -132,6 +132,10 @@ func (l *LXD) GetInstance(ctx context.Context, name string) (*LXDInstance, error
 	return &inst, nil
 }
 
+func (l *LXD) DeleteInstance(ctx context.Context, name string) error {
+	return l.do(ctx, "DELETE", "/1.0/instances/"+url.PathEscape(name), nil, nil)
+}
+
 func (l *LXD) PatchDevices(ctx context.Context, name string, devices map[string]any) error {
 	return l.do(ctx, "PATCH", "/1.0/instances/"+name, map[string]any{"devices": devices}, nil)
 }

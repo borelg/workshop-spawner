@@ -34,9 +34,12 @@ type testEnv struct {
 }
 
 type fakeLXD struct {
-	mu      sync.Mutex
-	devices map[string]map[string]string
-	patches []map[string]any
+	mu         sync.Mutex
+	devices    map[string]map[string]string
+	patches    []map[string]any
+	orphans    map[string]string
+	deleted    []string
+	failDelete bool
 }
 
 func newFakeLXD(t *testing.T) (*enrich.LXD, *fakeLXD) {
@@ -44,7 +47,7 @@ func newFakeLXD(t *testing.T) (*enrich.LXD, *fakeLXD) {
 	fl := &fakeLXD{devices: map[string]map[string]string{
 		"ttyUSB0": {"type": "unix-char", "source": "/dev/ttyUSB0", "path": "/dev/ttyUSB0"},
 		"root":    {"type": "disk", "path": "/", "pool": "default"},
-	}}
+	}, orphans: map[string]string{}}
 	socket := filepath.Join(t.TempDir(), "lxd.socket")
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
@@ -52,11 +55,44 @@ func newFakeLXD(t *testing.T) (*enrich.LXD, *fakeLXD) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/1.0/instances", func(w http.ResponseWriter, r *http.Request) {
+		fl.mu.Lock()
+		list := []map[string]any{{
+			"name": "dev-p1", "status": "Running", "last_used_at": time.Now(),
+		}}
+		for name, status := range fl.orphans {
+			list = append(list, map[string]any{"name": name, "status": status})
+		}
+		fl.mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]any{
+			"type": "sync", "status_code": 200, "metadata": list,
+		})
+	})
+	mux.HandleFunc("/1.0/instances/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		fl.mu.Lock()
+		defer fl.mu.Unlock()
+		status, ok := fl.orphans[name]
+		if r.Method == "DELETE" {
+			if fl.failDelete {
+				json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": "delete denied"})
+				return
+			}
+			if !ok {
+				json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": "Instance not found"})
+				return
+			}
+			delete(fl.orphans, name)
+			fl.deleted = append(fl.deleted, name)
+			json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status_code": 200})
+			return
+		}
+		if !ok {
+			json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": "Instance not found"})
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{
 			"type": "sync", "status_code": 200,
-			"metadata": []map[string]any{{
-				"name": "dev-p1", "status": "Running", "last_used_at": time.Now(),
-			}},
+			"metadata": map[string]any{"name": name, "status": status},
 		})
 	})
 	mux.HandleFunc("/1.0/instances/dev-p1", func(w http.ResponseWriter, r *http.Request) {
@@ -1381,5 +1417,193 @@ func TestCSRFTokenMismatch(t *testing.T) {
 	rsp.Body.Close()
 	if rsp.StatusCode != http.StatusForbidden {
 		t.Fatalf("wrong CSRF token: got %d, want 403", rsp.StatusCode)
+	}
+}
+
+// T12: orphan remove matrix — exact typed confirm, unknown instance 404,
+// success deletes via the fake LXD, LXD failure surfaces as 502.
+func TestOrphanRemoveMatrix(t *testing.T) {
+	env := newTestEnv(t, nil)
+	const orphan = "workshop-orphan-1"
+	env.lxd.mu.Lock()
+	env.lxd.orphans[orphan] = "Stopped"
+	env.lxd.mu.Unlock()
+	env.do(t, "POST", "/api/refresh", "{}", false)
+	_, data := env.do(t, "GET", "/api/snapshot", "", false)
+	if orphs, ok := data["orphans"].([]any); !ok || len(orphs) != 1 {
+		t.Fatalf("expected the seeded orphan in snapshot: %v", data["orphans"])
+	}
+
+	rsp, data := env.do(t, "POST", "/api/orphans/"+orphan+"/remove", `{"confirm":"wrong"}`, false)
+	if rsp.StatusCode != 400 {
+		t.Fatalf("confirm mismatch: got %d, want 400: %v", rsp.StatusCode, data)
+	}
+	rsp, _ = env.do(t, "POST", "/api/orphans/"+orphan+"/remove", `{}`, false)
+	if rsp.StatusCode != 400 {
+		t.Fatalf("missing confirm: got %d, want 400", rsp.StatusCode)
+	}
+	rsp, _ = env.do(t, "POST", "/api/orphans/"+orphan+"/remove", `not json`, false)
+	if rsp.StatusCode != 400 {
+		t.Fatalf("invalid body: got %d, want 400", rsp.StatusCode)
+	}
+	rsp, _ = env.do(t, "POST", "/api/orphans/nope/remove", `{"confirm":"nope"}`, false)
+	if rsp.StatusCode != 404 {
+		t.Fatalf("unknown instance: got %d, want 404", rsp.StatusCode)
+	}
+	rsp, _ = env.do(t, "POST", "/api/orphans/dev-p1/remove", `{"confirm":"dev-p1"}`, false)
+	if rsp.StatusCode != 404 {
+		t.Fatalf("registered workshop instance is not an orphan: got %d, want 404", rsp.StatusCode)
+	}
+	env.lxd.mu.Lock()
+	nDeleted := len(env.lxd.deleted)
+	env.lxd.mu.Unlock()
+	if nDeleted != 0 {
+		t.Fatalf("rejected removes must not delete anything: %d", nDeleted)
+	}
+
+	rsp, data = env.do(t, "POST", "/api/orphans/"+orphan+"/remove", `{"confirm":"`+orphan+`"}`, false)
+	if rsp.StatusCode != 200 || data["ok"] != true {
+		t.Fatalf("remove with exact confirm: %d %v", rsp.StatusCode, data)
+	}
+	env.lxd.mu.Lock()
+	deleted := append([]string(nil), env.lxd.deleted...)
+	_, stillThere := env.lxd.orphans[orphan]
+	env.lxd.mu.Unlock()
+	if len(deleted) != 1 || deleted[0] != orphan || stillThere {
+		t.Fatalf("fake LXD must record the delete: deleted=%v stillThere=%v", deleted, stillThere)
+	}
+	env.do(t, "POST", "/api/refresh", "{}", false)
+	_, data = env.do(t, "GET", "/api/snapshot", "", false)
+	if orphs, _ := data["orphans"].([]any); len(orphs) != 0 {
+		t.Fatalf("orphan must disappear after refresh: %v", data["orphans"])
+	}
+
+	const orphan2 = "workshop-orphan-2"
+	env.lxd.mu.Lock()
+	env.lxd.orphans[orphan2] = "Running"
+	env.lxd.failDelete = true
+	env.lxd.mu.Unlock()
+	env.do(t, "POST", "/api/refresh", "{}", false)
+	rsp, data = env.do(t, "POST", "/api/orphans/"+orphan2+"/remove", `{"confirm":"`+orphan2+`"}`, false)
+	if rsp.StatusCode != 502 {
+		t.Fatalf("LXD delete failure: got %d, want 502: %v", rsp.StatusCode, data)
+	}
+}
+
+// T12: orphan remove sits behind the same auth/CSRF/Origin gates as every
+// other mutating endpoint.
+func TestOrphanRemoveAuthAndCSRF(t *testing.T) {
+	env := newTestEnv(t, func(c *config.Config) { c.AuthToken = "secret" })
+	const orphan = "workshop-orphan-1"
+	env.lxd.mu.Lock()
+	env.lxd.orphans[orphan] = "Stopped"
+	env.lxd.mu.Unlock()
+	env.do(t, "POST", "/api/refresh", "{}", true)
+	path := "/api/orphans/" + orphan + "/remove"
+	body := `{"confirm":"` + orphan + `"}`
+
+	rsp, _ := env.do(t, "POST", path, body, false)
+	if rsp.StatusCode != 401 {
+		t.Fatalf("remove without token: got %d, want 401", rsp.StatusCode)
+	}
+	req, _ := http.NewRequest("POST", env.http.URL+path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret")
+	rsp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsp2.Body.Close()
+	if rsp2.StatusCode != 403 {
+		t.Fatalf("remove without CSRF: got %d, want 403", rsp2.StatusCode)
+	}
+	req, _ = http.NewRequest("POST", env.http.URL+path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("X-CSRF-Token", env.csrf)
+	req.Header.Set("Origin", "http://evil.com")
+	rsp2, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsp2.Body.Close()
+	if rsp2.StatusCode != 403 {
+		t.Fatalf("cross-origin remove: got %d, want 403", rsp2.StatusCode)
+	}
+	rsp, data := env.do(t, "POST", path, body, true)
+	if rsp.StatusCode != 200 || data["ok"] != true {
+		t.Fatalf("authorized remove: %d %v", rsp.StatusCode, data)
+	}
+}
+
+// T12: bulk endpoints accept an explicit targets list (row selection) and
+// scope the job to exactly the eligible selected workshops.
+func TestBulkTargetsScope(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.fd.Exec = wsdfake.ExecBehavior{Stdout: "1.20.0\n"}
+	env.fd.Workshops["p1"].Workshops = append(env.fd.Workshops["p1"].Workshops,
+		&wsd.WorkshopInfo{ProjectID: "p1", Name: "dev2", Base: "ubuntu@24.04", Status: "Running", Sdks: []*wsd.Sdk{{Name: "opencode"}}},
+		&wsd.WorkshopInfo{ProjectID: "p1", Name: "dev3", Base: "ubuntu@24.04", Status: "Stopped", Sdks: []*wsd.Sdk{{Name: "opencode"}}},
+	)
+	if err := os.MkdirAll(filepath.Join(env.cfg.Home, "proj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env.do(t, "POST", "/api/refresh", "{}", false)
+
+	stepNames := func(job map[string]any) []string {
+		var names []string
+		for _, s := range job["steps"].([]any) {
+			names = append(names, s.(map[string]any)["name"].(string))
+		}
+		return names
+	}
+
+	rsp, data := env.do(t, "POST", "/api/opencode/apply",
+		`{"targets":[{"projectId":"p1","name":"dev"},{"projectId":"p1","name":"dev2"},{"projectId":"p1","name":"dev3"}]}`, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("apply targets: %d %v", rsp.StatusCode, data)
+	}
+	job := waitForJob(t, env, data["jobId"].(string))
+	if job["status"] != "done" {
+		t.Fatalf("apply targets job: %v", job)
+	}
+	if names := stepNames(job); len(names) != 3 || names[0] != "dev" || names[1] != "dev2" || names[2] != "dev3" {
+		t.Fatalf("apply must scope to the selected targets in order: %v", names)
+	}
+
+	rsp, data = env.do(t, "POST", "/api/opencode/upgrade",
+		`{"targets":[{"projectId":"p1","name":"dev"},{"projectId":"p1","name":"dev3"}]}`, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("upgrade targets: %d %v", rsp.StatusCode, data)
+	}
+	job = waitForJob(t, env, data["jobId"].(string))
+	if job["status"] != "done" {
+		t.Fatalf("upgrade targets job: %v", job)
+	}
+	if names := stepNames(job); len(names) != 1 || names[0] != "dev" {
+		t.Fatalf("upgrade must skip the stopped selection: %v", names)
+	}
+
+	rsp, data = env.do(t, "POST", "/api/squad/install",
+		`{"targets":[{"projectId":"p1","name":"dev2"}]}`, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("squad targets: %d %v", rsp.StatusCode, data)
+	}
+	job = waitForJob(t, env, data["jobId"].(string))
+	if job["status"] != "done" {
+		t.Fatalf("squad targets job: %v", job)
+	}
+	if names := stepNames(job); len(names) != 1 || names[0] != "dev2" {
+		t.Fatalf("squad must scope to the selection: %v", names)
+	}
+
+	for _, ep := range []string{"/api/opencode/apply", "/api/opencode/upgrade", "/api/squad/install"} {
+		rsp, _ = env.do(t, "POST", ep, `{"targets":[{"projectId":"p1","name":"nope"}]}`, false)
+		if rsp.StatusCode != 404 {
+			t.Fatalf("%s unknown target: got %d, want 404", ep, rsp.StatusCode)
+		}
+	}
+	rsp, _ = env.do(t, "POST", "/api/opencode/upgrade",
+		`{"targets":[{"projectId":"p1","name":"dev3"}]}`, false)
+	if rsp.StatusCode != 400 {
+		t.Fatalf("all-ineligible selection: got %d, want 400", rsp.StatusCode)
 	}
 }

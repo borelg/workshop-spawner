@@ -32,7 +32,23 @@ type squadTarget struct {
 	running         bool
 }
 
-func (s *Server) squadTargets(all bool, pid, name string) ([]squadTarget, int, error) {
+func (s *Server) squadTargets(all bool, pid, name string, picked []bulkTarget) ([]squadTarget, int, error) {
+	if len(picked) > 0 {
+		entries, err := s.resolveTargets(picked)
+		if err != nil {
+			return nil, http.StatusNotFound, err
+		}
+		var out []squadTarget
+		for _, e := range entries {
+			if e.Launched && e.HasSdk("opencode") {
+				out = append(out, squadTarget{e.ProjectID, e.Name, e.ProjectPath, e.Running})
+			}
+		}
+		if len(out) == 0 {
+			return nil, http.StatusBadRequest, fmt.Errorf("no workshops with the opencode SDK found")
+		}
+		return out, 0, nil
+	}
 	if all {
 		var targets []squadTarget
 		for _, e := range s.Agg.Snapshot().Entries {
@@ -60,15 +76,16 @@ func (s *Server) squadTargets(all bool, pid, name string) ([]squadTarget, int, e
 
 func (s *Server) apiSquadInstall(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProjectID string `json:"projectId"`
-		Name      string `json:"name"`
-		All       bool   `json:"all"`
+		ProjectID string       `json:"projectId"`
+		Name      string       `json:"name"`
+		All       bool         `json:"all"`
+		Targets   []bulkTarget `json:"targets"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	targets, code, err := s.squadTargets(body.All, body.ProjectID, body.Name)
+	targets, code, err := s.squadTargets(body.All, body.ProjectID, body.Name, body.Targets)
 	if err != nil {
 		writeError(w, code, err.Error())
 		return
@@ -117,7 +134,7 @@ func (s *Server) apiSquadUninstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	targets, code, err := s.squadTargets(body.All, body.ProjectID, body.Name)
+	targets, code, err := s.squadTargets(body.All, body.ProjectID, body.Name, nil)
 	if err != nil {
 		writeError(w, code, err.Error())
 		return

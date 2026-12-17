@@ -9,10 +9,28 @@ import (
 	"time"
 
 	"workshop-spawner/internal/config"
+	"workshop-spawner/internal/inventory"
 	"workshop-spawner/internal/oc"
 	"workshop-spawner/internal/spawn"
 	"workshop-spawner/internal/terminal"
 )
+
+type bulkTarget struct {
+	ProjectID string `json:"projectId"`
+	Name      string `json:"name"`
+}
+
+func (s *Server) resolveTargets(targets []bulkTarget) ([]inventory.Entry, error) {
+	entries := make([]inventory.Entry, 0, len(targets))
+	for _, t := range targets {
+		e, ok := s.findEntry(t.ProjectID, t.Name)
+		if !ok {
+			return nil, errNotFound
+		}
+		entries = append(entries, e)
+	}
+	return entries, nil
+}
 
 func (s *Server) apiSnapshot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.Agg.Snapshot())
@@ -358,9 +376,10 @@ func (s *Server) apiPutOCConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProjectID string `json:"projectId"`
-		Name      string `json:"name"`
-		All       bool   `json:"all"`
+		ProjectID string       `json:"projectId"`
+		Name      string       `json:"name"`
+		All       bool         `json:"all"`
+		Targets   []bulkTarget `json:"targets"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -371,7 +390,18 @@ func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 		running   bool
 	}
 	var targets []target
-	if body.All {
+	if len(body.Targets) > 0 {
+		entries, err := s.resolveTargets(body.Targets)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		for _, e := range entries {
+			if e.Launched && e.HasSdk("opencode") {
+				targets = append(targets, target{e.ProjectID, e.Name, e.Running})
+			}
+		}
+	} else if body.All {
 		for _, e := range s.Agg.Snapshot().Entries {
 			if e.Launched && e.HasSdk("opencode") {
 				targets = append(targets, target{e.ProjectID, e.Name, e.Running})
@@ -428,9 +458,10 @@ func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProjectID string `json:"projectId"`
-		Name      string `json:"name"`
-		All       bool   `json:"all"`
+		ProjectID string       `json:"projectId"`
+		Name      string       `json:"name"`
+		All       bool         `json:"all"`
+		Targets   []bulkTarget `json:"targets"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -438,7 +469,18 @@ func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {
 	}
 	type target struct{ pid, name string }
 	var targets []target
-	if body.All {
+	if len(body.Targets) > 0 {
+		entries, err := s.resolveTargets(body.Targets)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		for _, e := range entries {
+			if e.Launched && e.HasSdk("opencode") && e.Running {
+				targets = append(targets, target{e.ProjectID, e.Name})
+			}
+		}
+	} else if body.All {
 		for _, e := range s.Agg.Snapshot().Entries {
 			if e.Launched && e.HasSdk("opencode") && e.Running {
 				targets = append(targets, target{e.ProjectID, e.Name})

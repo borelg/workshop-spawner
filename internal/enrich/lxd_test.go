@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,6 +69,39 @@ func TestLXDProjectParam(t *testing.T) {
 	lxd := NewLXD(socket, "workshop")
 	if _, err := lxd.Instances(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLXDDeleteInstance(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "lxd.socket")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/1.0/instances/workshop-9-dev", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "DELETE" {
+			t.Errorf("expected DELETE, got %s", r.Method)
+		}
+		if r.URL.Query().Get("project") != "workshop" {
+			t.Errorf("expected project=workshop, got %q", r.URL.Query().Get("project"))
+		}
+		json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status_code": 200})
+	})
+	mux.HandleFunc("/1.0/instances/gone", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": "Instance not found"})
+	})
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close(); ln.Close() })
+
+	lxd := NewLXD(socket, "workshop")
+	if err := lxd.DeleteInstance(context.Background(), "workshop-9-dev"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	err = lxd.DeleteInstance(context.Background(), "gone")
+	if err == nil || !strings.Contains(err.Error(), "Instance not found") {
+		t.Fatalf("LXD error must surface, got %v", err)
 	}
 }
 

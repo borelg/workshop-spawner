@@ -8,7 +8,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
 function focusKey(el) {
   if (el.id) return "#" + CSS.escape(el.id);
   for (const attr of ["data-action", "data-terminal", "data-copy", "data-add", "data-rm",
-    "data-chan", "data-attach", "data-detach", "data-safe", "data-cancel-job"]) {
+    "data-chan", "data-attach", "data-detach", "data-safe", "data-cancel-job", "data-select"]) {
     if (el.hasAttribute(attr)) return `[${attr}="${CSS.escape(el.getAttribute(attr))}"]`;
   }
   if (el.tagName === "A" && el.getAttribute("href")) return `a[href="${CSS.escape(el.getAttribute("href"))}"]`;
@@ -294,6 +294,7 @@ function lastUsedCell(e) {
 
 function rowHTML(e) {
   return `<tr data-key="${esc(entryKey(e))}">
+    <td class="select-cell"><input type="checkbox" data-select="${esc(entryKey(e))}" aria-label="Select ${esc(e.name)}"></td>
     <td><a href="/w/${esc(e.projectId)}/${esc(e.name)}"><strong>${esc(e.name)}</strong></a><br>
       <button class="shell-btn" data-terminal="${esc(e.projectId)}/${esc(e.name)}">${termIcon}Terminal</button></td>
     <td class="folder" title="${esc(e.projectPath)}"><div class="pathcell"><span>${esc(e.projectPath)}</span>${copyBtn(e.projectPath)}</div></td>
@@ -304,6 +305,42 @@ function rowHTML(e) {
     <td data-cell="res">${resCell(e)}</td>
     <td data-cell="lastUsed" class="muted" title="${e.stats ? esc(absTime(e.stats.lastUsedAt)) : ""}">${lastUsedCell(e)}</td>
   </tr>`;
+}
+
+function applySelection(tbody, selected) {
+  for (const cb of tbody.querySelectorAll("input[data-select]")) {
+    cb.checked = selected.has(cb.dataset.select);
+  }
+}
+
+function updateSelectAll(entries, selected) {
+  const box = $("#select-all");
+  if (!box) return;
+  const keys = entries.map(entryKey);
+  const n = keys.filter((k) => selected.has(k)).length;
+  box.disabled = keys.length === 0;
+  box.checked = keys.length > 0 && n === keys.length;
+  box.indeterminate = n > 0 && n < keys.length;
+}
+
+function updateBulkLabels(selected) {
+  const n = selected.size;
+  const set = (id, all, sel) => {
+    const el = $(id);
+    if (el) el.textContent = n ? sel : all;
+  };
+  set("#btn-apply-all", "Apply config to all", `Apply config to selected (${n})`);
+  set("#btn-upgrade-all", "Update all opencode", `Update opencode on selected (${n})`);
+  set("#btn-squad-all", "Install squad on all", `Install squad on selected (${n})`);
+}
+
+function updateSortHeaders(sortKey, sortDir) {
+  for (const th of document.querySelectorAll("#workshops th[data-sort]")) {
+    const active = th.dataset.sort === sortKey;
+    th.setAttribute("aria-sort", active ? (sortDir === "asc" ? "ascending" : "descending") : "none");
+    const ind = th.querySelector(".sort-ind");
+    if (ind) ind.textContent = active ? (sortDir === "asc" ? "▲" : "▼") : "";
+  }
 }
 
 const cellHTML = {
@@ -624,6 +661,10 @@ pages.inventory = () => {
   let pollTimer = null;
   let firstRender = true;
   let renderedEntries = [];
+  let sortKey = null;
+  let sortDir = "asc";
+  const selected = new Set();
+  const removingOrphans = new Set();
   const schedule = () => {
     clearInterval(pollTimer);
     const secs = Math.max(2, snapshot && snapshot.refreshInterval ? snapshot.refreshInterval : 5);
@@ -642,7 +683,7 @@ pages.inventory = () => {
       $("#daemon-error").classList.remove("hidden");
       setConn(false, "workshopd unreachable: " + err.message);
       if (!snapshot) {
-        setHTML($("#workshops tbody"), `<tr><td colspan="8" class="muted">Could not load workshops. See the error above.</td></tr>`);
+        setHTML($("#workshops tbody"), `<tr><td colspan="9" class="muted">Could not load workshops. See the error above.</td></tr>`);
         renderedEntries = [];
       }
     }
@@ -692,11 +733,18 @@ pages.inventory = () => {
         <span class="kpi-num">${attention}</span>
       </div>`);
 
-    const entries = all.filter((e) => {
+    const filtered = all.filter((e) => {
       if (filterKey && statusKey(e) !== filterKey) return false;
       if (q && !(e.name.toLowerCase().includes(q) || e.projectPath.toLowerCase().includes(q))) return false;
       return true;
     });
+    const entries = sortEntries(filtered, sortKey, sortDir);
+    if (!snapshot.daemonError) {
+      const live = new Set(all.map(entryKey));
+      for (const key of selected) {
+        if (!live.has(key)) selected.delete(key);
+      }
+    }
     const tbody = $("#workshops tbody");
     tbody.classList.toggle("animate", firstRender);
     const diff = diffEntries(renderedEntries, entries);
@@ -712,8 +760,12 @@ pages.inventory = () => {
       }
       tbody._lastHTML = null;
     }
+    applySelection(tbody, selected);
     renderedEntries = entries;
     firstRender = false;
+    updateSelectAll(entries, selected);
+    updateBulkLabels(selected);
+    updateSortHeaders(sortKey, sortDir);
     const emptyEl = $("#empty");
     emptyEl.classList.toggle("hidden", entries.length > 0);
     if (!entries.length) {
@@ -725,11 +777,11 @@ pages.inventory = () => {
         setHTML(emptyEl, `${boxIcon}<h2>No matches</h2><p>Nothing matches the current search and filters.</p><button class="secondary" data-clear-filters>Clear filters</button>`);
       }
     }
-    $("#workshops").classList.toggle("hidden", entries.length === 0);
+    $("#workshops-wrap").classList.toggle("hidden", entries.length === 0);
 
     $("#orphans-section").classList.toggle("hidden", orphans.length === 0);
     setHTML($("#orphans"), orphans.map((o) =>
-      `<li><code>${esc(o.instance)}</code> <span class="badge ${statusKey(o)}">${esc(o.status)}</span> <span class="muted" title="${esc(absTime(o.createdAt))}">created ${relTime(o.createdAt)}</span></li>`).join(""));
+      `<li><code>${esc(o.instance)}</code> <span class="badge ${statusKey(o)}">${esc(o.status)}</span> <span class="muted" title="${esc(absTime(o.createdAt))}">created ${relTime(o.createdAt)}</span><span class="spacer"></span><button class="danger" data-remove-orphan="${esc(o.instance)}"${removingOrphans.has(o.instance) ? " disabled" : ""}>Remove</button></li>`).join(""));
   };
   const params = new URLSearchParams(location.search);
   $("#search").value = params.get("q") || "";
@@ -767,6 +819,60 @@ pages.inventory = () => {
       render();
     }
   });
+  $("#workshops thead").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-sort-key]");
+    if (!btn) return;
+    const key = btn.dataset.sortKey;
+    if (sortKey === key) {
+      sortDir = sortDir === "asc" ? "desc" : "asc";
+    } else {
+      sortKey = key;
+      sortDir = "asc";
+    }
+    render();
+  });
+  $("#select-all").addEventListener("change", () => {
+    const on = $("#select-all").checked;
+    for (const e of renderedEntries) {
+      if (on) selected.add(entryKey(e));
+      else selected.delete(entryKey(e));
+    }
+    applySelection($("#workshops tbody"), selected);
+    updateSelectAll(renderedEntries, selected);
+    updateBulkLabels(selected);
+  });
+  $("#workshops tbody").addEventListener("change", (e) => {
+    const cb = e.target.closest("input[data-select]");
+    if (!cb) return;
+    if (cb.checked) selected.add(cb.dataset.select);
+    else selected.delete(cb.dataset.select);
+    updateSelectAll(renderedEntries, selected);
+    updateBulkLabels(selected);
+  });
+  $("#orphans").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-remove-orphan]");
+    if (!btn) return;
+    const name = btn.dataset.removeOrphan;
+    if (removingOrphans.has(name)) return;
+    const typed = await openModal({
+      title: "Remove orphaned instance",
+      message: `This permanently deletes the LXD instance "${name}" and everything inside it. Type the instance name to confirm.`,
+      confirmLabel: "Remove instance",
+      danger: true,
+      input: { label: "Instance name", placeholder: "type the name to confirm…", expected: name },
+    });
+    if (typed !== name) return;
+    removingOrphans.add(name);
+    btn.disabled = true;
+    try {
+      await api(`/api/orphans/${encodeURIComponent(name)}/remove`, { method: "POST", body: JSON.stringify({ confirm: name }) });
+      toast("Orphaned instance removed", "ok");
+      snapshot = await api("/api/refresh", { method: "POST", body: "{}" });
+      render();
+      schedule();
+    } catch (err) { toast(err.message, "error"); }
+    finally { removingOrphans.delete(name); btn.disabled = false; }
+  });
   $("#refresh-now").onclick = async () => {
     const btn = $("#refresh-now");
     btn.disabled = true;
@@ -778,36 +884,56 @@ pages.inventory = () => {
     } catch (err) { toast(err.message, "error"); }
     finally { btn.disabled = false; }
   };
-  $("#btn-apply-all").onclick = async () => {
-    const ok = await openModal({
-      title: "Apply config to all workshops",
-      message: "Mount the central opencode config into every workshop with the opencode SDK. Running workshops are briefly stopped and restarted.",
-      confirmLabel: "Apply to all",
-      danger: true,
-    });
+  const bulkBody = () => {
+    if (!selected.size) return { all: true };
+    const targets = ((snapshot && snapshot.entries) || [])
+      .filter((e) => selected.has(entryKey(e)))
+      .map((e) => ({ projectId: e.projectId, name: e.name }));
+    return targets.length ? { targets } : { all: true };
+  };
+  const runBulk = async (btn, endpoint, modal) => {
+    const ok = await openModal(modal);
     if (!ok) return;
-    const btn = $("#btn-apply-all");
     btn.disabled = true;
     try {
-      const { jobId } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ all: true }) });
+      const { jobId } = await api(endpoint, { method: "POST", body: JSON.stringify(bulkBody()) });
       renderJobPanel($("#job-panel"), jobId, load);
     } catch (err) { toast(err.message, "error"); }
     finally { btn.disabled = false; }
   };
-  $("#btn-upgrade-all").onclick = async () => {
-    const ok = await openModal({
-      title: "Update all opencode",
-      message: "Upgrade opencode to the latest version in every running workshop.",
-      confirmLabel: "Update all",
+  $("#btn-apply-all").onclick = () => {
+    const n = selected.size;
+    const scope = n ? `selected (${n})` : "all";
+    return runBulk($("#btn-apply-all"), "/api/opencode/apply", {
+      title: n ? `Apply config to ${n} selected workshops` : "Apply config to all workshops",
+      message: n
+        ? "Mount the central opencode config into the selected workshops with the opencode SDK. Running workshops are briefly stopped and restarted."
+        : "Mount the central opencode config into every workshop with the opencode SDK. Running workshops are briefly stopped and restarted.",
+      confirmLabel: `Apply to ${scope}`,
+      danger: true,
     });
-    if (!ok) return;
-    const btn = $("#btn-upgrade-all");
-    btn.disabled = true;
-    try {
-      const { jobId } = await api("/api/opencode/upgrade", { method: "POST", body: JSON.stringify({ all: true }) });
-      renderJobPanel($("#job-panel"), jobId, load);
-    } catch (err) { toast(err.message, "error"); }
-    finally { btn.disabled = false; }
+  };
+  $("#btn-upgrade-all").onclick = () => {
+    const n = selected.size;
+    const scope = n ? `selected (${n})` : "all";
+    return runBulk($("#btn-upgrade-all"), "/api/opencode/upgrade", {
+      title: n ? `Update opencode on ${n} selected workshops` : "Update all opencode",
+      message: n
+        ? "Upgrade opencode to the latest version in the selected running workshops."
+        : "Upgrade opencode to the latest version in every running workshop.",
+      confirmLabel: `Update ${scope}`,
+    });
+  };
+  $("#btn-squad-all").onclick = () => {
+    const n = selected.size;
+    const scope = n ? `selected (${n})` : "all";
+    return runBulk($("#btn-squad-all"), "/api/squad/install", {
+      title: n ? `Install coding squad on ${n} selected workshops` : "Install coding squad on all workshops",
+      message: n
+        ? "Write the squad agents, /squad command and coding skills into the project folder of the selected workshops with the opencode SDK. No workshop is stopped; restart opencode inside each workshop to load the squad."
+        : "Write the squad agents, /squad command and coding skills into the project folder of every workshop with the opencode SDK. No workshop is stopped; restart opencode inside each workshop to load the squad.",
+      confirmLabel: `Install on ${scope}`,
+    });
   };
   load();
 };

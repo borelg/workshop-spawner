@@ -281,6 +281,18 @@ tbody.animate tr:nth-child(4) { animation-delay: .14s; }
 tbody.animate tr:nth-child(5) { animation-delay: .18s; }
 tbody.animate tr:nth-child(n+6) { animation-delay: .22s; }
 tbody tr:hover { background: var(--row-hover); box-shadow: inset 2px 0 0 var(--ember); }
+th.select-cell, td.select-cell { width: 34px; padding-right: 0; }
+.sort-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  background: none; border: none; padding: 0; box-shadow: none;
+  font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit;
+}
+.sort-btn:hover { background: none; border: none; transform: none; box-shadow: none; color: var(--text); }
+.sort-ind { font-size: 9px; line-height: 1; }
+th[aria-sort="ascending"] .sort-btn, th[aria-sort="descending"] .sort-btn { color: var(--text); }
+#orphans { list-style: none; margin: 0; padding: 0; }
+#orphans li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 4px; border-bottom: 1px solid var(--border-soft); }
+#orphans li:last-child { border-bottom: none; }
 td.folder { font-family: var(--mono); font-size: 12px; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .pathcell { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .pathcell > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }

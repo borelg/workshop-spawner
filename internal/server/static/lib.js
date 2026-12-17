@@ -50,6 +50,27 @@ function diffEntries(prev, next) {
   return { added, removed, changed };
 }
 
+function sortEntries(entries, key, dir) {
+  const list = (entries || []).slice();
+  if (!key) return list;
+  const rank = { running: 0, stopped: 1, other: 2 };
+  const val = (e) => {
+    if (key === "name") return e.name || "";
+    if (key === "status") return rank[statusKey(e)];
+    const iso = e.stats && e.stats.lastUsedAt;
+    const t = iso && !iso.startsWith("0001-") ? Date.parse(iso) : 0;
+    return Number.isNaN(t) ? 0 : t;
+  };
+  const mul = dir === "desc" ? -1 : 1;
+  list.sort((a, b) => {
+    const va = val(a), vb = val(b);
+    const c = va < vb ? -1 : va > vb ? 1 : 0;
+    if (c !== 0) return c * mul;
+    return (a.name || "").localeCompare(b.name || "");
+  });
+  return list;
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { statusKey, statusLabel, backoffDelay, entryKey, diffEntries };
+  module.exports = { statusKey, statusLabel, backoffDelay, entryKey, diffEntries, sortEntries };
 }
