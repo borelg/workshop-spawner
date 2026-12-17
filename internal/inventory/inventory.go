@@ -101,6 +101,9 @@ type Aggregator struct {
 
 	flightMu sync.Mutex
 	flight   chan struct{}
+
+	// beforeRefresh, when set, runs at the start of refresh (test seam).
+	beforeRefresh func()
 }
 
 func New(client *wsd.Client, git *enrich.Git, lxd *enrich.LXD, oc OCAnnotator, gitEnabled, lxdEnabled bool) *Aggregator {
@@ -148,16 +151,21 @@ func (a *Aggregator) Refresh(ctx context.Context) {
 	done := make(chan struct{})
 	a.flight = done
 	a.flightMu.Unlock()
+	// Deferred so a panic in refresh still releases waiters and the slot.
+	defer func() {
+		a.flightMu.Lock()
+		a.flight = nil
+		a.flightMu.Unlock()
+		close(done)
+	}()
 
 	a.refresh(ctx)
-
-	a.flightMu.Lock()
-	a.flight = nil
-	a.flightMu.Unlock()
-	close(done)
 }
 
 func (a *Aggregator) refresh(ctx context.Context) {
+	if a.beforeRefresh != nil {
+		a.beforeRefresh()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	snap := Snapshot{TakenAt: time.Now(), Entries: []Entry{}, Orphans: []Orphan{}}

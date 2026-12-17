@@ -50,6 +50,28 @@ func TestScanCached(t *testing.T) {
 	}
 }
 
+func TestScanCancelledContextNotCached(t *testing.T) {
+	edgeResetScan(t)
+	dev := edgeDevFile(t)
+	serialPaths = func() []string { return []string{dev} }
+	calls := 0
+	udevadmInfo = func(ctx context.Context, path string) ([]byte, error) {
+		calls++
+		return []byte("ID_VENDOR_ID=10c4\nID_MODEL_ID=ea60\n"), nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	Scan(ctx)
+	if calls != 1 {
+		t.Fatalf("cancelled scan execs: %d", calls)
+	}
+	Scan(context.Background())
+	if calls != 2 {
+		t.Fatalf("cancelled scan must not be cached for 10s: %d execs, want 2", calls)
+	}
+}
+
 func TestMajorMinor(t *testing.T) {
 	major, minor := MajorMinor(188<<8 | 0)
 	if major != 188 || minor != 0 {

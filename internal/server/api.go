@@ -19,7 +19,9 @@ func (s *Server) apiSnapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apiRefresh(w http.ResponseWriter, r *http.Request) {
-	s.Agg.Refresh(r.Context())
+	// A disconnecting leader must not cancel the shared run for waiters;
+	// refresh applies its own 60s cap.
+	s.Agg.Refresh(context.WithoutCancel(r.Context()))
 	writeJSON(w, http.StatusOK, s.Agg.Snapshot())
 }
 

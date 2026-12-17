@@ -72,7 +72,12 @@ func Scan(ctx context.Context) []Serial {
 	if scanOK && time.Since(scanAt) < scanTTL {
 		return scanCache
 	}
-	scanCache = scanDevices(ctx)
+	serials := scanDevices(ctx)
+	if ctx.Err() != nil {
+		// A cancelled scan may be degraded; never cache it for the TTL.
+		return serials
+	}
+	scanCache = serials
 	scanAt = time.Now()
 	scanOK = true
 	return scanCache
