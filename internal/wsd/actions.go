@@ -1,6 +1,9 @@
 package wsd
 
-import "context"
+import (
+	"context"
+	"net/url"
+)
 
 type ActionOptions struct {
 	Mode          string `json:"mode,omitempty"`
@@ -16,7 +19,7 @@ type workshopAction struct {
 
 func (c *Client) workshopAction(ctx context.Context, projectID, action string, names []string, opts *ActionOptions) (string, error) {
 	body := workshopAction{Names: names, Action: action, Options: opts}
-	_, changeID, err := c.doAsync(ctx, "POST", "/v1/projects/"+projectID+"/workshops", nil, body)
+	_, changeID, err := c.doAsync(ctx, "POST", "/v1/projects/"+url.PathEscape(projectID)+"/workshops", nil, body)
 	return changeID, err
 }
 
@@ -52,6 +55,6 @@ type remountRequest struct {
 
 func (c *Client) Remount(ctx context.Context, plug *PlugRef, hostSource string) (string, error) {
 	body := remountRequest{Action: "remount", Plug: plug, HostSource: hostSource}
-	_, changeID, err := c.doAsync(ctx, "POST", "/v1/projects/"+plug.ProjectID+"/workshops/"+plug.Workshop+"/mounts", nil, body)
+	_, changeID, err := c.doAsync(ctx, "POST", "/v1/projects/"+url.PathEscape(plug.ProjectID)+"/workshops/"+url.PathEscape(plug.Workshop)+"/mounts", nil, body)
 	return changeID, err
 }

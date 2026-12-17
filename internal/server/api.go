@@ -443,7 +443,12 @@ func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "projectId and name required (or all=true)")
 			return
 		}
-		targets = append(targets, target{body.ProjectID, body.Name})
+		e, ok := s.findEntry(body.ProjectID, body.Name)
+		if !ok {
+			writeError(w, http.StatusNotFound, "workshop not found in inventory")
+			return
+		}
+		targets = append(targets, target{e.ProjectID, e.Name})
 	}
 	if len(targets) == 0 {
 		writeError(w, http.StatusBadRequest, "no running workshops with the opencode SDK found")

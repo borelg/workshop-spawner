@@ -50,6 +50,32 @@ type execPayload struct {
 	SplitStderr bool              `json:"split-stderr,omitempty"`
 }
 
+const maxExecOutput = 1 << 20
+
+// cappedBuffer keeps at most maxExecOutput bytes and notes any truncation.
+// Only the reader goroutine writes; readers are joined before the result
+// is built.
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (b *cappedBuffer) write(p []byte) {
+	remain := maxExecOutput - b.buf.Len()
+	if remain <= 0 {
+		b.truncated = true
+		return
+	}
+	if len(p) > remain {
+		b.buf.Write(p[:remain])
+		b.truncated = true
+		return
+	}
+	b.buf.Write(p)
+}
+
+func (b *cappedBuffer) String() string { return b.buf.String() }
+
 func (c *Client) Exec(ctx context.Context, projectID, workshop string, opts ExecOptions) (*ExecResult, error) {
 	payload := execPayload{
 		Command:     opts.Command,
@@ -61,7 +87,7 @@ func (c *Client) Exec(ctx context.Context, projectID, workshop string, opts Exec
 	if opts.Timeout > 0 {
 		payload.Timeout = opts.Timeout.String()
 	}
-	resultRaw, changeID, err := c.doAsync(ctx, "POST", "/v1/projects/"+projectID+"/workshops/"+workshop+"/exec", nil, payload)
+	resultRaw, changeID, err := c.doAsync(ctx, "POST", "/v1/projects/"+url.PathEscape(projectID)+"/workshops/"+url.PathEscape(workshop)+"/exec", nil, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -94,17 +120,17 @@ func (c *Client) Exec(ctx context.Context, projectID, workshop string, opts Exec
 	}
 	defer stderr.Close()
 
-	var outBuf, errBuf bytes.Buffer
+	var outBuf, errBuf cappedBuffer
 	var wg sync.WaitGroup
 	wg.Add(2)
-	readAll := func(conn *wsx.Conn, buf *bytes.Buffer) {
+	readAll := func(conn *wsx.Conn, buf *cappedBuffer) {
 		defer wg.Done()
 		for {
 			_, data, err := conn.ReadMessage()
 			if err != nil {
 				return
 			}
-			buf.Write(data)
+			buf.write(data)
 		}
 	}
 	go readAll(stdout, &outBuf)
@@ -127,13 +153,19 @@ func (c *Client) Exec(ctx context.Context, projectID, workshop string, opts Exec
 	select {
 	case <-flushed:
 	case <-time.After(5 * time.Second):
+		// Readers may still be blocked on the websockets: close them and
+		// join the readers before touching the buffers.
+		stdout.Close()
+		stderr.Close()
+		wg.Wait()
 	}
 
 	result := &ExecResult{
-		Stdout:   outBuf.String(),
-		Stderr:   errBuf.String(),
-		ExitCode: -1,
-		ChangeID: changeID,
+		Stdout:    outBuf.String(),
+		Stderr:    errBuf.String(),
+		ExitCode:  -1,
+		ChangeID:  changeID,
+		Truncated: outBuf.truncated || errBuf.truncated,
 	}
 	if chg.Err != "" {
 		return result, errors.New(chg.Err)

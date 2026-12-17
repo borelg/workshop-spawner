@@ -20,6 +20,9 @@ type ExecBehavior struct {
 	Stderr   string
 	ExitCode int
 	Err      string
+	// StreamFor, when positive, makes the stdout websocket stream chunks
+	// continuously for that duration instead of sending one message.
+	StreamFor time.Duration
 }
 
 type Daemon struct {
@@ -37,6 +40,7 @@ type Daemon struct {
 	LastExec    map[string]any
 	LastRemount map[string]any
 	LastAction  map[string]any
+	LastPath    string
 
 	nextID int
 }
@@ -107,8 +111,15 @@ func (d *Daemon) apiError(w http.ResponseWriter, code int, kind, message string)
 
 func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.LastPath = r.URL.EscapedPath()
 	p := r.URL.Path
+	if strings.HasPrefix(p, "/v1/tasks/") && strings.Contains(p, "/websocket/") {
+		behavior := d.Exec
+		d.mu.Unlock()
+		d.serveTaskWS(w, r, behavior)
+		return
+	}
+	defer d.mu.Unlock()
 
 	switch {
 	case p == "/v1/system-info" && r.Method == "GET":
@@ -175,9 +186,6 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			chgs = append(chgs, c)
 		}
 		d.sync(w, chgs)
-
-	case strings.HasPrefix(p, "/v1/tasks/") && strings.Contains(p, "/websocket/"):
-		d.serveTaskWS(w, r)
 
 	default:
 		d.serveProjects(w, r, p)
@@ -258,7 +266,7 @@ func (d *Daemon) serveProjects(w http.ResponseWriter, r *http.Request, p string)
 	d.apiError(w, 404, "not-found", "no such endpoint: "+p)
 }
 
-func (d *Daemon) serveTaskWS(w http.ResponseWriter, r *http.Request) {
+func (d *Daemon) serveTaskWS(w http.ResponseWriter, r *http.Request, behavior ExecBehavior) {
 	conn, err := wsx.Accept(w, r)
 	if err != nil {
 		d.t.Logf("ws accept: %v", err)
@@ -267,13 +275,24 @@ func (d *Daemon) serveTaskWS(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	switch kind {
 	case "stdout":
-		if d.Exec.Stdout != "" {
-			conn.WriteMessage(1, []byte(d.Exec.Stdout))
+		if behavior.StreamFor > 0 {
+			chunk := []byte(behavior.Stdout)
+			if len(chunk) == 0 {
+				chunk = []byte(strings.Repeat("x", 64<<10))
+			}
+			deadline := time.Now().Add(behavior.StreamFor)
+			for time.Now().Before(deadline) {
+				if err := conn.WriteMessage(1, chunk); err != nil {
+					break
+				}
+			}
+		} else if behavior.Stdout != "" {
+			conn.WriteMessage(1, []byte(behavior.Stdout))
 		}
 		conn.Close()
 	case "stderr":
-		if d.Exec.Stderr != "" {
-			conn.WriteMessage(1, []byte(d.Exec.Stderr))
+		if behavior.Stderr != "" {
+			conn.WriteMessage(1, []byte(behavior.Stderr))
 		}
 		conn.Close()
 	default:

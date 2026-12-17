@@ -192,8 +192,9 @@ type ExecOptions struct {
 }
 
 type ExecResult struct {
-	Stdout   string
-	Stderr   string
-	ExitCode int
-	ChangeID string
+	Stdout    string
+	Stderr    string
+	ExitCode  int
+	ChangeID  string
+	Truncated bool
 }

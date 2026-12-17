@@ -120,7 +120,12 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		}
 
 		if s.Cfg.AuthToken != "" && r.URL.Path != "/healthz" {
-			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			auth := r.Header.Get("Authorization")
+			token := auth
+			// RFC 7235: the auth scheme is case-insensitive.
+			if len(auth) >= 7 && strings.EqualFold(auth[:7], "bearer ") {
+				token = auth[7:]
+			}
 			if subtle.ConstantTimeCompare([]byte(token), []byte(s.Cfg.AuthToken)) != 1 {
 				writeError(w, http.StatusUnauthorized, "authentication required")
 				return

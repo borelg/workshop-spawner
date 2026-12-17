@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
+	"strings"
 	"time"
 )
 
@@ -85,11 +85,12 @@ func (c *Client) SocketPath() string {
 }
 
 func (c *Client) raw(ctx context.Context, method, urlpath string, query url.Values, body io.Reader) (*http.Response, error) {
-	u, err := url.Parse(c.baseURL)
+	// urlpath arrives with escaped segments; concatenating (instead of
+	// path.Join) keeps them from being collapsed into a different endpoint.
+	u, err := url.Parse(strings.TrimSuffix(c.baseURL, "/") + urlpath)
 	if err != nil {
 		return nil, err
 	}
-	u.Path = path.Join(u.Path, urlpath)
 	u.RawQuery = query.Encode()
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {

@@ -14,6 +14,17 @@ import (
 	"time"
 )
 
+const (
+	restartDelay    = time.Second
+	restartDelayMax = 30 * time.Second
+)
+
+var socketTimeout = 5 * time.Second
+
+func nextRestartDelay(d time.Duration) time.Duration {
+	return min(d*2, restartDelayMax)
+}
+
 func Start(ctx context.Context, uid, gid int, groups []uint32, target string) (string, func(), error) {
 	dir, err := os.MkdirTemp("", "workshop-spawner-proxy-")
 	if err != nil {
@@ -46,13 +57,15 @@ func Start(ctx context.Context, uid, gid int, groups []uint32, target string) (s
 		return cmd
 	}
 
+	var mu sync.Mutex
 	cmd := newCmd()
 	if err := cmd.Start(); err != nil {
 		os.RemoveAll(dir)
 		return "", nil, fmt.Errorf("cannot start workshopd proxy: %w", err)
 	}
-	if err := waitForSocket(listen, 5*time.Second); err != nil {
+	if err := waitForSocket(listen, socketTimeout); err != nil {
 		cmd.Process.Kill()
+		cmd.Wait()
 		os.RemoveAll(dir)
 		return "", nil, err
 	}
@@ -60,8 +73,12 @@ func Start(ctx context.Context, uid, gid int, groups []uint32, target string) (s
 	var stopOnce sync.Once
 	stopped := make(chan struct{})
 	go func() {
+		delay := restartDelay
 		for {
-			err := cmd.Wait()
+			mu.Lock()
+			cur := cmd
+			mu.Unlock()
+			err := cur.Wait()
 			select {
 			case <-stopped:
 				return
@@ -69,15 +86,42 @@ func Start(ctx context.Context, uid, gid int, groups []uint32, target string) (s
 				return
 			default:
 			}
-			log.Printf("workshopd proxy exited (%v), restarting", err)
-			cmd = newCmd()
-			if err := cmd.Start(); err != nil {
-				log.Printf("cannot restart workshopd proxy: %v", err)
-				return
-			}
-			if err := waitForSocket(listen, 5*time.Second); err != nil {
-				log.Printf("workshopd proxy socket did not reappear: %v", err)
-				return
+			log.Printf("workshopd proxy exited (%v), restarting in %s", err, delay)
+			for {
+				select {
+				case <-stopped:
+					return
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+				// Start and publish under the mutex so cleanup can never
+				// miss a freshly started process (orphan window).
+				mu.Lock()
+				select {
+				case <-stopped:
+					mu.Unlock()
+					return
+				default:
+				}
+				next := newCmd()
+				if err := next.Start(); err != nil {
+					mu.Unlock()
+					log.Printf("cannot restart workshopd proxy: %v", err)
+					delay = nextRestartDelay(delay)
+					continue
+				}
+				cmd = next
+				mu.Unlock()
+				if err := waitForSocket(listen, socketTimeout); err != nil {
+					log.Printf("workshopd proxy socket did not reappear: %v", err)
+					next.Process.Kill()
+					next.Wait()
+					delay = nextRestartDelay(delay)
+					continue
+				}
+				delay = restartDelay
+				break
 			}
 		}
 	}()
@@ -85,8 +129,11 @@ func Start(ctx context.Context, uid, gid int, groups []uint32, target string) (s
 	cleanup := func() {
 		stopOnce.Do(func() {
 			close(stopped)
-			if cmd.Process != nil {
-				cmd.Process.Kill()
+			mu.Lock()
+			cur := cmd
+			mu.Unlock()
+			if cur.Process != nil {
+				cur.Process.Kill()
 			}
 			os.RemoveAll(dir)
 		})

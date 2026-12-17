@@ -26,7 +26,7 @@ func (c *Client) Workshops(ctx context.Context, projectID string) (*Workshops, e
 	query := url.Values{}
 	query.Set("state", "available")
 	var ws Workshops
-	if err := c.doSync(ctx, "GET", "/v1/projects/"+projectID+"/workshops", query, nil, &ws); err != nil {
+	if err := c.doSync(ctx, "GET", "/v1/projects/"+url.PathEscape(projectID)+"/workshops", query, nil, &ws); err != nil {
 		return nil, err
 	}
 	return &ws, nil
@@ -34,7 +34,7 @@ func (c *Client) Workshops(ctx context.Context, projectID string) (*Workshops, e
 
 func (c *Client) Workshop(ctx context.Context, projectID, name string) (*Workshop, error) {
 	var w Workshop
-	if err := c.doSync(ctx, "GET", "/v1/projects/"+projectID+"/workshops/"+name, nil, nil, &w); err != nil {
+	if err := c.doSync(ctx, "GET", "/v1/projects/"+url.PathEscape(projectID)+"/workshops/"+url.PathEscape(name), nil, nil, &w); err != nil {
 		return nil, err
 	}
 	return &w, nil
@@ -42,7 +42,7 @@ func (c *Client) Workshop(ctx context.Context, projectID, name string) (*Worksho
 
 func (c *Client) WorkshopActions(ctx context.Context, projectID, name string) (map[string]Action, error) {
 	var actions map[string]Action
-	if err := c.doSync(ctx, "GET", "/v1/projects/"+projectID+"/workshops/"+name+"/actions", nil, nil, &actions); err != nil {
+	if err := c.doSync(ctx, "GET", "/v1/projects/"+url.PathEscape(projectID)+"/workshops/"+url.PathEscape(name)+"/actions", nil, nil, &actions); err != nil {
 		return nil, err
 	}
 	return actions, nil
