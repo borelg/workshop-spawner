@@ -561,6 +561,16 @@ func TestApplyJobReportsRestartAfterFailure(t *testing.T) {
 	}
 }
 
+func TestConfigSaveAwaitsReload(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("static", "app.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "await load();") {
+		t.Fatal("post-save load() must be awaited so editor/savedValue cannot stay stale")
+	}
+}
+
 func TestApplyAndUpgrade(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.fd.Exec = wsdfake.ExecBehavior{Stdout: "1.20.0\n"}

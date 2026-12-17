@@ -156,8 +156,14 @@ func (m *Manager) ApplyConfig(ctx context.Context, projectID, name string, runni
 		if err != nil {
 			return fmt.Errorf("stop: %w", err)
 		}
-		if err := m.waitChange(ctx, changeID, "stop"); err != nil {
-			return err
+		chg, err := m.Client.WaitChange(ctx, changeID, 0)
+		if err != nil {
+			// The stop may still complete asynchronously, so the workshop
+			// must not be left stopped on an unknown outcome.
+			return m.recoverStopped(ctx, projectID, name, true, fmt.Errorf("stop wait: %w", err))
+		}
+		if chg.Err != "" {
+			return fmt.Errorf("stop: %s", chg.Err)
 		}
 	}
 	plug := &wsd.PlugRef{ProjectID: projectID, Workshop: name, Sdk: "opencode", Name: "opencode-config"}
@@ -204,6 +210,10 @@ func (m *Manager) recoverStopped(ctx context.Context, projectID, name string, ru
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if err := m.startWorkshop(rctx, projectID, name); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "already running") {
+			log.Printf("apply config %s/%s: %v; workshop already running", projectID, name, cause)
+			return fmt.Errorf("%w; workshop already running", cause)
+		}
 		log.Printf("apply config %s/%s: %v; restart failed: %v", projectID, name, cause, err)
 		return fmt.Errorf("%w; restart failed (%v), workshop left stopped", cause, err)
 	}

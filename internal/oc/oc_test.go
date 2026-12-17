@@ -254,6 +254,46 @@ func TestApplyConfigStoppedWorkshopNoRestart(t *testing.T) {
 	}
 }
 
+func TestApplyConfigStopWaitFailureRecovers(t *testing.T) {
+	m, fd := applyFixture(t)
+	fd.FailWaitNext = map[string]string{"stop": "wait transport boom"}
+	err := m.ApplyConfig(context.Background(), "p1", "dev", true)
+	if err == nil {
+		t.Fatal("expected partial failure from stop wait")
+	}
+	if !strings.Contains(err.Error(), "stop") || !strings.Contains(err.Error(), "workshop restarted") {
+		t.Fatalf("error must report stop wait failure and recovery: %v", err)
+	}
+	if got := statusOf(fd); got != "Running" {
+		t.Fatalf("workshop left %s after stop wait failure", got)
+	}
+	if countKind(fd, "start") != 1 || fd.LastAction["action"] != "start" {
+		t.Fatalf("expected best-effort start, last action: %+v", fd.LastAction)
+	}
+	if countKind(fd, "remount") != 0 {
+		t.Fatal("remount must not run after a failed stop wait")
+	}
+}
+
+func TestApplyConfigStopWaitToleratesAlreadyRunning(t *testing.T) {
+	m, fd := applyFixture(t)
+	fd.FailWaitNext = map[string]string{"stop": "wait transport boom"}
+	fd.FailNext = map[string]string{"start": "workshop dev is already running"}
+	err := m.ApplyConfig(context.Background(), "p1", "dev", true)
+	if err == nil {
+		t.Fatal("expected partial failure from stop wait")
+	}
+	if !strings.Contains(err.Error(), "already running") || strings.Contains(err.Error(), "left stopped") {
+		t.Fatalf("already-running start must count as recovered: %v", err)
+	}
+	if got := statusOf(fd); got != "Running" {
+		t.Fatalf("workshop left %s, want Running", got)
+	}
+	if countKind(fd, "start") != 1 {
+		t.Fatalf("expected one start attempt, got %d", countKind(fd, "start"))
+	}
+}
+
 func TestNpmLatest(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -41,6 +41,10 @@ type Daemon struct {
 	// error message (one-shot per kind).
 	FailNext map[string]string
 
+	// FailWaitNext makes the next wait of a change of each kind fail with
+	// an API error, leaving the change outcome unknown (one-shot per kind).
+	FailWaitNext map[string]string
+
 	LastExec    map[string]any
 	LastRemount map[string]any
 	LastAction  map[string]any
@@ -165,6 +169,11 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(p, "/v1/changes/") && strings.HasSuffix(p, "/wait") && r.Method == "GET":
 		id := strings.TrimSuffix(strings.TrimPrefix(p, "/v1/changes/"), "/wait")
 		if chg, ok := d.Changes[id]; ok {
+			if msg, ok := d.FailWaitNext[chg.Kind]; ok {
+				delete(d.FailWaitNext, chg.Kind)
+				d.apiError(w, 500, "internal-error", msg)
+				return
+			}
 			d.sync(w, chg)
 		} else {
 			d.apiError(w, 404, "not-found", "change not found")
@@ -222,7 +231,8 @@ func (d *Daemon) serveProjects(w http.ResponseWriter, r *http.Request, p string)
 			d.LastAction = body
 			action, _ := body["action"].(string)
 			id := d.newChangeLocked(action, action)
-			if d.Changes[id].Err == "" {
+			chgErr := d.Changes[id].Err
+			if chgErr == "" || (action == "start" && strings.Contains(strings.ToLower(chgErr), "already running")) {
 				d.applyActionStatusLocked(projectID, action, body["names"])
 			}
 			d.async(w, nil, id)

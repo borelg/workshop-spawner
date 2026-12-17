@@ -982,7 +982,7 @@ pages.config = () => {
       await api("/api/opencode/config", { method: "PUT", body: JSON.stringify({ config: $("#config-editor").value }) });
       $("#config-error").classList.add("hidden");
       toast("Config saved. Mounted workshops pick it up immediately.", "ok");
-      load();
+      await load();
     } catch (err) {
       $("#config-error").textContent = err.message;
       $("#config-error").classList.remove("hidden");
