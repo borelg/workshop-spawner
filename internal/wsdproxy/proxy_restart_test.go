@@ -40,6 +40,33 @@ func fakeProxyMain(listen, target string) {
 	}
 	fmt.Fprintf(f, "%d\n", os.Getpid())
 	f.Close()
+	// Tester-added modes for independent edge probes (proxy_edge_test.go).
+	switch os.Getenv("WS_PROXY_TEST_MODE") {
+	case "always-serve":
+		os.Remove(listen)
+		if err := Run(listen, target); err != nil {
+			os.Exit(1)
+		}
+		return
+	case "prod-run":
+		// Exactly what main.go's wsd-proxy subcommand does: Run, no unlink.
+		if err := Run(listen, target); err != nil {
+			os.Exit(1)
+		}
+		return
+	case "vanish":
+		if run == 0 {
+			ln, err := net.Listen("unix", listen)
+			if err != nil {
+				os.Exit(1)
+			}
+			time.Sleep(150 * time.Millisecond)
+			ln.Close()
+			os.Remove(listen)
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
 	switch run {
 	case 0:
 		ln, err := net.Listen("unix", listen)
