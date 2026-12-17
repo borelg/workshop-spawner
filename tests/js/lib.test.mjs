@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { statusKey, statusLabel, backoffDelay } = require("../../internal/server/static/lib.js");
+const { statusKey, statusLabel, backoffDelay, diffEntries, entryKey } = require("../../internal/server/static/lib.js");
 
 test("statusKey maps Ready to running", () => {
   assert.equal(statusKey({ status: "Ready" }), "running");
@@ -96,4 +96,116 @@ test("backoffDelay clamps negative attempts to attempt 0", () => {
     assert.equal(backoffDelay(-1, seed), backoffDelay(0, seed));
     assert.equal(backoffDelay(-20, seed), backoffDelay(0, seed));
   }
+});
+
+// ---- diffEntries (T10): keyed inventory diffing ----
+
+const entry = (pid, name, extra = {}) => ({
+  projectId: pid, name, status: "Stopped", running: false, ...extra,
+});
+
+test("entryKey joins projectId and name with a slash", () => {
+  assert.equal(entryKey(entry("p1", "dev")), "p1/dev");
+  assert.equal(entryKey({ projectId: "p2", name: "a b" }), "p2/a b");
+});
+
+test("diffEntries: identical lists report no adds, removes or changes", () => {
+  const list = [entry("p1", "dev"), entry("p1", "prod")];
+  const d = diffEntries(list, list.map((e) => ({ ...e })));
+  assert.deepEqual(d.added, []);
+  assert.deepEqual(d.removed, []);
+  assert.equal(d.changed.size, 0);
+});
+
+test("diffEntries: detects added entries by key", () => {
+  const prev = [entry("p1", "dev")];
+  const next = [entry("p1", "dev"), entry("p2", "new")];
+  const d = diffEntries(prev, next);
+  assert.deepEqual(d.added, ["p2/new"]);
+  assert.deepEqual(d.removed, []);
+  assert.equal(d.changed.size, 0);
+});
+
+test("diffEntries: detects removed entries by key", () => {
+  const prev = [entry("p1", "dev"), entry("p2", "old")];
+  const next = [entry("p1", "dev")];
+  const d = diffEntries(prev, next);
+  assert.deepEqual(d.added, []);
+  assert.deepEqual(d.removed, ["p2/old"]);
+  assert.equal(d.changed.size, 0);
+});
+
+test("diffEntries: reports changed top-level field names per key", () => {
+  const prev = [entry("p1", "dev", { stats: { cpuPercent: 10, memUsage: 5 } })];
+  const next = [entry("p1", "dev", { status: "Running", running: true, stats: { cpuPercent: 42, memUsage: 5 } })];
+  const d = diffEntries(prev, next);
+  assert.deepEqual(d.added, []);
+  assert.deepEqual(d.removed, []);
+  assert.ok(d.changed instanceof Map);
+  assert.deepEqual([...d.changed.keys()], ["p1/dev"]);
+  assert.deepEqual(d.changed.get("p1/dev").sort(), ["running", "stats", "status"]);
+});
+
+test("diffEntries: nested object changes report the top-level field only", () => {
+  const prev = [entry("p1", "dev", {
+    opencode: { installed: "1.0.0", upToDate: true },
+    git: { ok: true, branch: "main", dirty: false },
+    sdks: [{ name: "opencode", channel: "latest/stable" }],
+    squad: { installed: false, version: "", outdated: false },
+  })];
+  const next = [entry("p1", "dev", {
+    opencode: { installed: "1.1.0", upToDate: true },
+    git: { ok: true, branch: "main", dirty: true },
+    sdks: [{ name: "opencode", channel: "latest/stable" }, { name: "go", channel: "" }],
+    squad: { installed: true, version: "3", outdated: false },
+  })];
+  const d = diffEntries(prev, next);
+  assert.deepEqual(d.changed.get("p1/dev").sort(), ["git", "opencode", "sdks", "squad"]);
+});
+
+test("diffEntries: unchanged fields are not reported", () => {
+  const prev = [entry("p1", "dev", { projectPath: "/a", status: "Running", running: true })];
+  const next = [entry("p1", "dev", { projectPath: "/a", status: "Stopped", running: false })];
+  const d = diffEntries(prev, next);
+  assert.deepEqual(d.changed.get("p1/dev").sort(), ["running", "status"]);
+});
+
+test("diffEntries: reordering entries reports no changes", () => {
+  const a = entry("p1", "a", { status: "Running", running: true });
+  const b = entry("p1", "b");
+  const c = entry("p2", "c");
+  const d = diffEntries([a, b, c], [c, a, b]);
+  assert.deepEqual(d.added, []);
+  assert.deepEqual(d.removed, []);
+  assert.equal(d.changed.size, 0);
+});
+
+test("diffEntries: same name in different projects are distinct keys", () => {
+  const prev = [entry("p1", "dev")];
+  const next = [entry("p2", "dev")];
+  const d = diffEntries(prev, next);
+  assert.deepEqual(d.added, ["p2/dev"]);
+  assert.deepEqual(d.removed, ["p1/dev"]);
+  assert.equal(d.changed.size, 0);
+});
+
+test("diffEntries: empty and missing lists", () => {
+  const empty = diffEntries([], []);
+  assert.deepEqual(empty.added, []);
+  assert.deepEqual(empty.removed, []);
+  assert.equal(empty.changed.size, 0);
+  const fromNothing = diffEntries(null, [entry("p1", "dev")]);
+  assert.deepEqual(fromNothing.added, ["p1/dev"]);
+  const toNothing = diffEntries([entry("p1", "dev")], undefined);
+  assert.deepEqual(toNothing.removed, ["p1/dev"]);
+});
+
+test("diffEntries: combined add, remove and change in one diff", () => {
+  const prev = [entry("p1", "keep"), entry("p1", "gone"), entry("p1", "mutate")];
+  const next = [entry("p1", "keep"), entry("p1", "mutate", { status: "Running", running: true }), entry("p1", "fresh")];
+  const d = diffEntries(prev, next);
+  assert.deepEqual(d.added, ["p1/fresh"]);
+  assert.deepEqual(d.removed, ["p1/gone"]);
+  assert.deepEqual([...d.changed.keys()], ["p1/mutate"]);
+  assert.deepEqual(d.changed.get("p1/mutate").sort(), ["running", "status"]);
 });

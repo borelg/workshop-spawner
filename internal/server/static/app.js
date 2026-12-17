@@ -45,6 +45,7 @@ async function api(path, opts = {}) {
     authPaused = true;
     const t = await askToken();
     if (t) { localStorage.setItem("ws_token", t); location.reload(); }
+    showAuthPaused();
     const err = new Error("authentication required");
     err.status = 401;
     throw err;
@@ -64,6 +65,7 @@ async function api(path, opts = {}) {
   }
   if ((opts.method || "GET") !== "GET") sessionStorage.removeItem("ws_csrf_reloaded");
   authPaused = false;
+  clearAuthPaused();
   return data;
 }
 
@@ -183,6 +185,29 @@ function askToken() {
   return tokenAsk;
 }
 
+let pauseBanner = null;
+function showAuthPaused() {
+  if (pauseBanner) return;
+  pauseBanner = document.createElement("div");
+  pauseBanner.className = "banner warn auth-paused";
+  const msg = document.createElement("span");
+  msg.textContent = "Polling paused — enter token to resume";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "secondary";
+  btn.textContent = "Enter token";
+  btn.onclick = async () => {
+    const t = await askToken();
+    if (t) { localStorage.setItem("ws_token", t); location.reload(); }
+  };
+  pauseBanner.append(msg, btn);
+  $("#main").prepend(pauseBanner);
+}
+
+function clearAuthPaused() {
+  if (pauseBanner) { pauseBanner.remove(); pauseBanner = null; }
+}
+
 const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 const nf0 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
@@ -226,6 +251,105 @@ function copyBtn(text) {
 
 const termIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>`;
 const boxIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>`;
+
+function ocCell(e) {
+  let oc = "—";
+  if (e.opencode) {
+    const o = e.opencode;
+    if (o.installed && o.latest && !o.upToDate) {
+      oc = `<span class="badge warn" title="latest: ${esc(o.latest)}">${esc(o.installed)} &uarr;</span>`;
+    } else if (o.installed) {
+      oc = `<span class="badge ok">${esc(o.installed)}</span>`;
+    } else if (o.error) {
+      oc = `<span class="badge err" title="${esc(o.error)}">?</span>`;
+    }
+    if (o.configSource && !o.centralized) oc += ` <span class="badge warn" title="config: ${esc(o.configSource)}">cfg</span>`;
+  }
+  if (e.squad && e.squad.installed) {
+    oc += ` <span class="badge ${e.squad.outdated ? "warn" : "ok"}" title="coding squad ${esc(e.squad.version)}${e.squad.outdated ? " (update available)" : ""}">squad</span>`;
+  }
+  return oc;
+}
+
+function gitCell(e) {
+  if (e.git && e.git.ok) return `<span class="chip">${esc(e.git.branch)}${e.git.dirty ? " *" : ""}</span>`;
+  if (e.git && e.git.error) return `<span class="badge warn" title="${esc(e.git.error)}">git?</span>`;
+  return "—";
+}
+
+function resCell(e) {
+  if (!e.stats || !e.running) return `<span class="muted">—</span>`;
+  const cpu = Math.max(0, Math.min(100, e.stats.cpuPercent || 0));
+  const memPct = e.stats.memTotal ? Math.max(0, Math.min(100, (e.stats.memUsage / e.stats.memTotal) * 100)) : 0;
+  return `<div class="meters">
+    <div class="meter"><span class="meter-label">CPU</span><span class="meter-track"><span class="meter-fill" style="transform:scaleX(${cpu / 100})"></span></span><span class="meter-val">${nf0.format(cpu)}%</span></div>
+    <div class="meter"><span class="meter-label">RAM</span><span class="meter-track"><span class="meter-fill" style="transform:scaleX(${memPct / 100})"></span></span><span class="meter-val">${fmtBytes(e.stats.memUsage)}</span></div>
+  </div>`;
+}
+
+function lastUsedCell(e) {
+  return e.stats ? relTime(e.stats.lastUsedAt) : "—";
+}
+
+function rowHTML(e) {
+  return `<tr data-key="${esc(entryKey(e))}">
+    <td><a href="/w/${esc(e.projectId)}/${esc(e.name)}"><strong>${esc(e.name)}</strong></a><br>
+      <button class="shell-btn" data-terminal="${esc(e.projectId)}/${esc(e.name)}">${termIcon}Terminal</button></td>
+    <td class="folder" title="${esc(e.projectPath)}"><div class="pathcell"><span>${esc(e.projectPath)}</span>${copyBtn(e.projectPath)}</div></td>
+    <td data-cell="status">${statusBadge(e)}</td>
+    <td data-cell="sdks">${sdkChips(e.sdks)}</td>
+    <td data-cell="oc">${ocCell(e)}</td>
+    <td data-cell="git">${gitCell(e)}</td>
+    <td data-cell="res">${resCell(e)}</td>
+    <td data-cell="lastUsed" class="muted" title="${e.stats ? esc(absTime(e.stats.lastUsedAt)) : ""}">${lastUsedCell(e)}</td>
+  </tr>`;
+}
+
+const cellHTML = {
+  status: statusBadge,
+  sdks: (e) => sdkChips(e.sdks),
+  oc: ocCell,
+  git: gitCell,
+  res: resCell,
+  lastUsed: lastUsedCell,
+};
+
+const fieldCells = {
+  status: ["status"],
+  running: ["status", "res"],
+  stats: ["res", "lastUsed"],
+  opencode: ["oc"],
+  squad: ["oc"],
+  git: ["git"],
+  sdks: ["sdks"],
+};
+
+function patchRow(tr, e, fields) {
+  const cells = new Set(["lastUsed"]);
+  for (const f of fields) for (const c of fieldCells[f] || []) cells.add(c);
+  for (const c of cells) {
+    const td = tr.querySelector(`[data-cell="${c}"]`);
+    const html = cellHTML[c](e);
+    if (td._html !== html) {
+      td.innerHTML = html;
+      td._html = html;
+    }
+  }
+  if (fields.includes("stats")) {
+    tr.querySelector('[data-cell="lastUsed"]').title = e.stats ? absTime(e.stats.lastUsedAt) : "";
+  }
+}
+
+function rebuildRows(tbody, entries) {
+  setHTML(tbody, entries.map(rowHTML).join(""));
+  const byKey = new Map(entries.map((e) => [entryKey(e), e]));
+  for (const tr of tbody.querySelectorAll("tr[data-key]")) {
+    const e = byKey.get(tr.dataset.key);
+    for (const c of Object.keys(cellHTML)) {
+      tr.querySelector(`[data-cell="${c}"]`)._html = cellHTML[c](e);
+    }
+  }
+}
 
 function setConn(ok, detail) {
   const el = $("#conn");
@@ -382,7 +506,7 @@ function renderChangePanel(panel, changeId, onDone) {
     else toast("Operation completed", "ok");
     if (onDone) onDone(change);
     return true;
-  }, 1500);
+  }, 1500, (err) => { if (onDone) onDone({ status: "error", error: err.message }); });
 }
 
 const pages = {};
@@ -391,6 +515,7 @@ pages.inventory = () => {
   let snapshot = null;
   let pollTimer = null;
   let firstRender = true;
+  let renderedEntries = [];
   const schedule = () => {
     clearInterval(pollTimer);
     const secs = Math.max(2, snapshot && snapshot.refreshInterval ? snapshot.refreshInterval : 5);
@@ -409,6 +534,7 @@ pages.inventory = () => {
       setConn(false, "workshopd unreachable: " + err.message);
       if (!snapshot) {
         setHTML($("#workshops tbody"), `<tr><td colspan="8" class="muted">Could not load workshops. See the error above.</td></tr>`);
+        renderedEntries = [];
       }
     }
   };
@@ -464,49 +590,20 @@ pages.inventory = () => {
     });
     const tbody = $("#workshops tbody");
     tbody.classList.toggle("animate", firstRender);
-    setHTML(tbody, entries.map((e) => {
-      let oc = "—";
-      if (e.opencode) {
-        const o = e.opencode;
-        if (o.installed && o.latest && !o.upToDate) {
-          oc = `<span class="badge warn" title="latest: ${esc(o.latest)}">${esc(o.installed)} &uarr;</span>`;
-        } else if (o.installed) {
-          oc = `<span class="badge ok">${esc(o.installed)}</span>`;
-        } else if (o.error) {
-          oc = `<span class="badge err" title="${esc(o.error)}">?</span>`;
-        }
-        if (o.configSource && !o.centralized) oc += ` <span class="badge warn" title="config: ${esc(o.configSource)}">cfg</span>`;
+    const diff = diffEntries(renderedEntries, entries);
+    const orderChanged = entries.map(entryKey).join("\u0000") !== renderedEntries.map(entryKey).join("\u0000");
+    const pathChanged = [...diff.changed.values()].some((fields) => fields.includes("projectPath"));
+    if (diff.added.length || diff.removed.length || orderChanged || pathChanged) {
+      rebuildRows(tbody, entries);
+    } else {
+      const byKey = new Map(entries.map((e) => [entryKey(e), e]));
+      for (const tr of tbody.querySelectorAll("tr[data-key]")) {
+        const e = byKey.get(tr.dataset.key);
+        if (e) patchRow(tr, e, diff.changed.get(tr.dataset.key) || []);
       }
-      if (e.squad && e.squad.installed) {
-        oc += ` <span class="badge ${e.squad.outdated ? "warn" : "ok"}" title="coding squad ${esc(e.squad.version)}${e.squad.outdated ? " (update available)" : ""}">squad</span>`;
-      }
-      let git = "—";
-      if (e.git && e.git.ok) {
-        git = `<span class="chip">${esc(e.git.branch)}${e.git.dirty ? " *" : ""}</span>`;
-      } else if (e.git && e.git.error) {
-        git = `<span class="badge warn" title="${esc(e.git.error)}">git?</span>`;
-      }
-      let res = `<span class="muted">—</span>`;
-      if (e.stats && e.running) {
-        const cpu = Math.max(0, Math.min(100, e.stats.cpuPercent || 0));
-        const memPct = e.stats.memTotal ? Math.max(0, Math.min(100, (e.stats.memUsage / e.stats.memTotal) * 100)) : 0;
-        res = `<div class="meters">
-          <div class="meter"><span class="meter-label">CPU</span><span class="meter-track"><span class="meter-fill" style="transform:scaleX(${cpu / 100})"></span></span><span class="meter-val">${nf0.format(cpu)}%</span></div>
-          <div class="meter"><span class="meter-label">RAM</span><span class="meter-track"><span class="meter-fill" style="transform:scaleX(${memPct / 100})"></span></span><span class="meter-val">${fmtBytes(e.stats.memUsage)}</span></div>
-        </div>`;
-      }
-      return `<tr>
-        <td><a href="/w/${esc(e.projectId)}/${esc(e.name)}"><strong>${esc(e.name)}</strong></a><br>
-          <button class="shell-btn" data-terminal="${esc(e.projectId)}/${esc(e.name)}">${termIcon}Terminal</button></td>
-        <td class="folder" title="${esc(e.projectPath)}"><div class="pathcell"><span>${esc(e.projectPath)}</span>${copyBtn(e.projectPath)}</div></td>
-        <td>${statusBadge(e)}</td>
-        <td>${sdkChips(e.sdks)}</td>
-        <td>${oc}</td>
-        <td>${git}</td>
-        <td>${res}</td>
-        <td class="muted" title="${e.stats ? esc(absTime(e.stats.lastUsedAt)) : ""}">${e.stats ? relTime(e.stats.lastUsedAt) : "—"}</td>
-      </tr>`;
-    }).join(""));
+      tbody._lastHTML = null;
+    }
+    renderedEntries = entries;
     firstRender = false;
     const emptyEl = $("#empty");
     emptyEl.classList.toggle("hidden", entries.length > 0);
@@ -523,7 +620,7 @@ pages.inventory = () => {
 
     $("#orphans-section").classList.toggle("hidden", orphans.length === 0);
     setHTML($("#orphans"), orphans.map((o) =>
-      `<li><code>${esc(o.instance)}</code> ${statusBadge(o)} <span class="muted" title="${esc(absTime(o.createdAt))}">created ${relTime(o.createdAt)}</span></li>`).join(""));
+      `<li><code>${esc(o.instance)}</code> <span class="badge ${statusKey(o)}">${esc(o.status)}</span> <span class="muted" title="${esc(absTime(o.createdAt))}">created ${relTime(o.createdAt)}</span></li>`).join(""));
   };
   const params = new URLSearchParams(location.search);
   $("#search").value = params.get("q") || "";
@@ -648,46 +745,6 @@ pages.detail = () => {
       `<button class="secondary" data-terminal="${esc(pid)}/${esc(name)}">${termIcon}Open terminal</button>` +
       actions.map((a) =>
         `<button data-action="${a}" class="${a === "remove" ? "danger" : a === "stop" ? "secondary" : "primary"}">${a[0].toUpperCase() + a.slice(1)}</button>`).join(""));
-    document.querySelectorAll("[data-action]").forEach((btn) => {
-      btn.onclick = async () => {
-        if (acting) return;
-        const action = btn.dataset.action;
-        const label = action[0].toUpperCase() + action.slice(1);
-        let confirmName = "";
-        if (action === "remove") {
-          const typed = await openModal({
-            title: "Remove workshop",
-            message: `This deletes the "${name}" environment. The definition file is kept, so it stays listed as Not launched and can be launched again. Type the workshop name to confirm.`,
-            confirmLabel: "Remove workshop",
-            danger: true,
-            input: { label: "Workshop name", placeholder: "type the name to confirm…", expected: name },
-          });
-          if (typed !== name) return;
-          confirmName = typed;
-        } else {
-          const messages = {
-            start: `Start "${name}"?`,
-            stop: `Stop "${name}"? The environment is shut down; your files are kept.`,
-            launch: `Launch "${name}"? The environment is created from the definition file.`,
-          };
-          const ok = await openModal({
-            title: `${label} workshop`,
-            message: messages[action] || `${label} "${name}"?`,
-            confirmLabel: label,
-          });
-          if (!ok) return;
-        }
-        acting = true;
-        btn.disabled = true;
-        try {
-          const { changeId } = await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/actions`, {
-            method: "POST", body: JSON.stringify({ action, confirm: confirmName }),
-          });
-          renderChangePanel($("#change-panel"), changeId, load);
-        } catch (err) { toast(err.message, "error"); }
-        finally { acting = false; btn.disabled = false; }
-      };
-    });
 
     const kv = [
       ["Project ID", e.projectId],
@@ -735,63 +792,6 @@ pages.detail = () => {
             ? `${e.squad.outdated ? '<button id="squad-update" class="secondary">Update squad</button>' : ""}<button id="squad-remove" class="danger">Remove squad</button>`
             : '<button id="squad-install" class="secondary">Install coding squad</button>'}
         </div>`);
-      $("#oc-upgrade").onclick = async () => {
-        if (ocBusy) return;
-        ocBusy = true;
-        const btn = $("#oc-upgrade");
-        btn.disabled = true;
-        try {
-          const { jobId } = await api("/api/opencode/upgrade", { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
-          renderJobPanel($("#job-panel"), jobId, load);
-        } catch (err) { toast(err.message, "error"); }
-        finally { ocBusy = false; btn.disabled = false; }
-      };
-      $("#oc-apply").onclick = async () => {
-        if (ocBusy) return;
-        const ok = await openModal({
-          title: "Apply central config",
-          message: `Mount the central opencode config into "${name}". The workshop is briefly stopped and restarted.`,
-          confirmLabel: "Apply config",
-          danger: true,
-        });
-        if (!ok) return;
-        ocBusy = true;
-        const btn = $("#oc-apply");
-        btn.disabled = true;
-        try {
-          const { jobId } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
-          renderJobPanel($("#job-panel"), jobId, load);
-        } catch (err) { toast(err.message, "error"); }
-        finally { ocBusy = false; btn.disabled = false; }
-      };
-      const squadAction = async (endpoint, btn) => {
-        if (squadBusy) return;
-        squadBusy = true;
-        btn.disabled = true;
-        try {
-          const { jobId } = await api(endpoint, { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
-          renderJobPanel($("#job-panel"), jobId, (job) => {
-            load();
-            if (job.status === "done") toast("Done — restart opencode inside the workshop to load the change", "ok");
-          });
-        } catch (err) { toast(err.message, "error"); }
-        finally { squadBusy = false; btn.disabled = false; }
-      };
-      const squadInstall = $("#squad-install");
-      if (squadInstall) squadInstall.onclick = () => squadAction("/api/squad/install", squadInstall);
-      const squadUpdate = $("#squad-update");
-      if (squadUpdate) squadUpdate.onclick = () => squadAction("/api/squad/install", squadUpdate);
-      const squadRemove = $("#squad-remove");
-      if (squadRemove) squadRemove.onclick = async () => {
-        const ok = await openModal({
-          title: "Remove coding squad",
-          message: `Remove the squad agents, command and skills from "${name}"? Files you modified are kept; your own .opencode files are never touched.`,
-          confirmLabel: "Remove squad",
-          danger: true,
-        });
-        if (!ok) return;
-        squadAction("/api/squad/uninstall", squadRemove);
-      };
     } else {
       setHTML(ocSection, `<h2>opencode</h2><p class="muted">This workshop does not include the opencode SDK.</p>`);
     }
@@ -824,7 +824,8 @@ pages.detail = () => {
 
     if (data.definition) {
       $("#definition-section").classList.remove("hidden");
-      $("#definition-content").textContent = data.definition;
+      const defEl = $("#definition-content");
+      if (defEl.textContent !== data.definition) defEl.textContent = data.definition;
     }
   };
 
@@ -912,9 +913,112 @@ pages.detail = () => {
     } finally { devicesBusy = false; btn.disabled = false; }
   });
 
+  const squadAction = async (endpoint, btn) => {
+    if (squadBusy) return;
+    squadBusy = true;
+    btn.disabled = true;
+    try {
+      const { jobId } = await api(endpoint, { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
+      renderJobPanel($("#job-panel"), jobId, (job) => {
+        load();
+        if (job.status === "done") toast("Done — restart opencode inside the workshop to load the change", "ok");
+      });
+    } catch (err) { toast(err.message, "error"); }
+    finally { squadBusy = false; btn.disabled = false; }
+  };
+
+  $("#detail-actions").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-action]");
+    if (!btn || acting) return;
+    const action = btn.dataset.action;
+    const label = action[0].toUpperCase() + action.slice(1);
+    let confirmName = "";
+    if (action === "remove") {
+      const typed = await openModal({
+        title: "Remove workshop",
+        message: `This deletes the "${name}" environment. The definition file is kept, so it stays listed as Not launched and can be launched again. Type the workshop name to confirm.`,
+        confirmLabel: "Remove workshop",
+        danger: true,
+        input: { label: "Workshop name", placeholder: "type the name to confirm…", expected: name },
+      });
+      if (typed !== name) return;
+      confirmName = typed;
+    } else {
+      const messages = {
+        start: `Start "${name}"?`,
+        stop: `Stop "${name}"? The environment is shut down; your files are kept.`,
+        launch: `Launch "${name}"? The environment is created from the definition file.`,
+      };
+      const ok = await openModal({
+        title: `${label} workshop`,
+        message: messages[action] || `${label} "${name}"?`,
+        confirmLabel: label,
+      });
+      if (!ok) return;
+    }
+    acting = true;
+    btn.disabled = true;
+    try {
+      const { changeId } = await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}/actions`, {
+        method: "POST", body: JSON.stringify({ action, confirm: confirmName }),
+      });
+      renderChangePanel($("#change-panel"), changeId, load);
+    } catch (err) { toast(err.message, "error"); }
+    finally { acting = false; btn.disabled = false; }
+  });
+
+  $("#oc-section").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    if (btn.id === "oc-upgrade") {
+      if (ocBusy) return;
+      ocBusy = true;
+      btn.disabled = true;
+      try {
+        const { jobId } = await api("/api/opencode/upgrade", { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
+        renderJobPanel($("#job-panel"), jobId, load);
+      } catch (err) { toast(err.message, "error"); }
+      finally { ocBusy = false; btn.disabled = false; }
+    } else if (btn.id === "oc-apply") {
+      if (ocBusy) return;
+      const ok = await openModal({
+        title: "Apply central config",
+        message: `Mount the central opencode config into "${name}". The workshop is briefly stopped and restarted.`,
+        confirmLabel: "Apply config",
+        danger: true,
+      });
+      if (!ok) return;
+      ocBusy = true;
+      btn.disabled = true;
+      try {
+        const { jobId } = await api("/api/opencode/apply", { method: "POST", body: JSON.stringify({ projectId: pid, name }) });
+        renderJobPanel($("#job-panel"), jobId, load);
+      } catch (err) { toast(err.message, "error"); }
+      finally { ocBusy = false; btn.disabled = false; }
+    } else if (btn.id === "squad-install" || btn.id === "squad-update") {
+      squadAction("/api/squad/install", btn);
+    } else if (btn.id === "squad-remove") {
+      const ok = await openModal({
+        title: "Remove coding squad",
+        message: `Remove the squad agents, command and skills from "${name}"? Files you modified are kept; your own .opencode files are never touched.`,
+        confirmLabel: "Remove squad",
+        danger: true,
+      });
+      if (!ok) return;
+      squadAction("/api/squad/uninstall", btn);
+    }
+  });
+
+  let pollTimer = null;
+  const schedule = (secs) => {
+    clearInterval(pollTimer);
+    pollTimer = setInterval(load, Math.max(2, secs || 5) * 1000);
+  };
   load();
   loadDevices();
-  setInterval(load, 10000);
+  api("/api/snapshot")
+    .then((snap) => schedule(snap.refreshInterval))
+    .catch(() => schedule(5));
 };
 
 pages.spawn = () => {

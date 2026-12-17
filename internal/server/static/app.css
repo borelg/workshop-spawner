@@ -342,6 +342,8 @@ td a:hover strong { color: var(--ember-dark); }
   background: color-mix(in srgb, var(--warn) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--warn) 50%, transparent); color: var(--warn);
 }
+.banner.auth-paused { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.banner.auth-paused button { flex: none; }
 
 .empty {
   text-align: center; color: var(--muted); padding: 56px 20px;

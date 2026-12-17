@@ -25,6 +25,31 @@ function backoffDelay(attempt, jitterSeed) {
   return Math.round(base * (0.8 + 0.4 * r));
 }
 
+function entryKey(entry) {
+  return entry.projectId + "/" + entry.name;
+}
+
+function diffEntries(prev, next) {
+  const prevMap = new Map((prev || []).map((e) => [entryKey(e), e]));
+  const nextMap = new Map((next || []).map((e) => [entryKey(e), e]));
+  const added = [];
+  const removed = [];
+  const changed = new Map();
+  for (const [key, e] of nextMap) {
+    const p = prevMap.get(key);
+    if (!p) { added.push(key); continue; }
+    const fields = [];
+    for (const f of new Set([...Object.keys(p), ...Object.keys(e)])) {
+      if (JSON.stringify(p[f]) !== JSON.stringify(e[f])) fields.push(f);
+    }
+    if (fields.length) changed.set(key, fields);
+  }
+  for (const key of prevMap.keys()) {
+    if (!nextMap.has(key)) removed.push(key);
+  }
+  return { added, removed, changed };
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { statusKey, statusLabel, backoffDelay };
+  module.exports = { statusKey, statusLabel, backoffDelay, entryKey, diffEntries };
 }
