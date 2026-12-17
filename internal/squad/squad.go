@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -400,7 +401,7 @@ func Uninstall(projectPath string) (Result, error) {
 			d = filepath.Dir(d)
 		}
 	}
-	if err := fsafe.Remove(filepath.Join(root, ManifestRel)); err != nil {
+	if err := fsafe.Remove(filepath.Join(root, ManifestRel)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return res, err
 	}
 	sort.Strings(res.Kept)

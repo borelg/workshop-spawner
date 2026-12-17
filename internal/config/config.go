@@ -77,54 +77,63 @@ func snapctlGet(key string) (string, bool) {
 	return v, true
 }
 
-func lookup(key, env, def string) string {
-	if inSnap() {
-		if v, ok := snapctlGet(key); ok {
-			return v
-		}
-	}
-	if v := os.Getenv(env); v != "" {
-		return v
-	}
-	return def
-}
-
-func lookupBool(key, env string, def bool) bool {
-	v := lookup(key, env, strconv.FormatBool(def))
-	b, err := strconv.ParseBool(v)
-	if err != nil {
-		return def
-	}
-	return b
-}
-
 func Load() (Config, error) {
 	cfg := defaults()
-	cfg.WorkshopSocket = lookup("workshop-socket", "WS_WORKSHOP_SOCKET", "")
+	provided := map[string]string{}
+	lookup := func(key, env string) string {
+		if inSnap() {
+			if v, ok := snapctlGet(key); ok {
+				provided[key] = v
+				return v
+			}
+		}
+		if v := os.Getenv(env); v != "" {
+			provided[key] = v
+			return v
+		}
+		return ""
+	}
+	cfg.WorkshopSocket = lookup("workshop-socket", "WS_WORKSHOP_SOCKET")
 	if cfg.WorkshopSocket == "" {
 		cfg.WorkshopSocket = detectWorkshopSocket()
 	}
-	cfg.LXDSocket = lookup("lxd-socket", "WS_LXD_SOCKET", cfg.LXDSocket)
-	cfg.LXDProject = lookup("lxd-project", "WS_LXD_PROJECT", "")
-	cfg.AuthToken = lookup("auth-token", "WS_AUTH_TOKEN", "")
-	cfg.User = lookup("user", "WS_USER", "")
-	cfg.OpencodeConfigDir = lookup("opencode-config-dir", "WS_OPENCODE_CONFIG_DIR", "")
-	cfg.SpawnRoot = lookup("spawn-root", "WS_SPAWN_ROOT", "")
-	cfg.NPMRegistry = lookup("npm-registry", "WS_NPM_REGISTRY", cfg.NPMRegistry)
-	cfg.GitEnabled = lookupBool("git-enabled", "WS_GIT_ENABLED", true)
-	cfg.LXDEnabled = lookupBool("lxd-enabled", "WS_LXD_ENABLED", true)
-
-	if v := lookup("port", "WS_PORT", strconv.Itoa(cfg.Port)); v != "" {
-		if err := ValidateValue("port", v); err != nil {
-			return cfg, err
-		}
-		cfg.Port, _ = strconv.Atoi(v)
+	if v := lookup("lxd-socket", "WS_LXD_SOCKET"); v != "" {
+		cfg.LXDSocket = v
 	}
-	if v := lookup("refresh-interval", "WS_REFRESH_INTERVAL", ""); v != "" {
-		if err := ValidateValue("refresh-interval", v); err != nil {
+	cfg.LXDProject = lookup("lxd-project", "WS_LXD_PROJECT")
+	cfg.AuthToken = lookup("auth-token", "WS_AUTH_TOKEN")
+	cfg.User = lookup("user", "WS_USER")
+	cfg.OpencodeConfigDir = lookup("opencode-config-dir", "WS_OPENCODE_CONFIG_DIR")
+	cfg.SpawnRoot = lookup("spawn-root", "WS_SPAWN_ROOT")
+	if v := lookup("npm-registry", "WS_NPM_REGISTRY"); v != "" {
+		cfg.NPMRegistry = v
+	}
+	gitEnabled := lookup("git-enabled", "WS_GIT_ENABLED")
+	lxdEnabled := lookup("lxd-enabled", "WS_LXD_ENABLED")
+	port := lookup("port", "WS_PORT")
+	refresh := lookup("refresh-interval", "WS_REFRESH_INTERVAL")
+
+	keys := make([]string, 0, len(provided))
+	for k := range provided {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := ValidateValue(k, provided[k]); err != nil {
 			return cfg, err
 		}
-		cfg.RefreshInterval, _ = time.ParseDuration(v)
+	}
+	if gitEnabled != "" {
+		cfg.GitEnabled, _ = strconv.ParseBool(gitEnabled)
+	}
+	if lxdEnabled != "" {
+		cfg.LXDEnabled, _ = strconv.ParseBool(lxdEnabled)
+	}
+	if port != "" {
+		cfg.Port, _ = strconv.Atoi(port)
+	}
+	if refresh != "" {
+		cfg.RefreshInterval, _ = time.ParseDuration(refresh)
 	}
 
 	if cfg.User == "" {
