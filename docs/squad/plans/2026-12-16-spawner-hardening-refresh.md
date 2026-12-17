@@ -100,6 +100,8 @@
 
 ### Task T5: wsd exec bounds, proxy restart, URL escaping (R2, R4, R5)
 
+**Routed minors (lead rulings):** config.Load must validate ALL provided keys via ValidateValue (env WS_USER=root parity gap); fsafe.go add `//go:build linux`; squad manifest Remove tolerate ENOENT (idempotency); spawn Validate error wording ("must not traverse symlinks" → EvalSymlinks resolves; say "symlinked components are refused"); bearer scheme compare case-insensitive (RFC 7235) in server.go secure().
+
 **Files:** Modify `internal/wsd/exec.go`, `internal/wsd/client.go`, `internal/wsdproxy/proxy.go`, `internal/server/api.go` (single-target upgrade validation); Tests in respective `_test.go`.
 
 **Interfaces:** exec output capped at 1 MiB per stream (truncate + note); reader goroutines joined (WaitGroup/channel) before buffers are read after flush timeout. Proxy: `cmd` guarded by mutex; restart retries with backoff 1s→30s cap, indefinitely. Client: `url.PathEscape` on every pid/name URL segment. apiUpgradeOpencode single-target: pid/name must exist in current inventory else 404.
