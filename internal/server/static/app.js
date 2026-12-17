@@ -33,6 +33,8 @@ function csrf() {
   return m ? m.content : "";
 }
 
+let authPaused = false;
+
 async function api(path, opts = {}) {
   const headers = { "X-CSRF-Token": csrf(), ...(opts.headers || {}) };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
@@ -40,18 +42,28 @@ async function api(path, opts = {}) {
   if (token) headers["Authorization"] = "Bearer " + token;
   const rsp = await fetch(path, { ...opts, headers });
   if (rsp.status === 401) {
+    authPaused = true;
     const t = await askToken();
     if (t) { localStorage.setItem("ws_token", t); location.reload(); }
-    throw new Error("authentication required");
+    const err = new Error("authentication required");
+    err.status = 401;
+    throw err;
   }
   let data = {};
   try { data = await rsp.json(); } catch { /* non-JSON */ }
   if (!rsp.ok || data.ok === false) {
+    if (rsp.status === 403 && data.error === "missing or invalid CSRF token" &&
+        !sessionStorage.getItem("ws_csrf_reloaded")) {
+      sessionStorage.setItem("ws_csrf_reloaded", "1");
+      location.reload();
+    }
     const err = new Error(data.error || rsp.statusText);
     err.status = rsp.status;
     err.data = data;
     throw err;
   }
+  if ((opts.method || "GET") !== "GET") sessionStorage.removeItem("ws_csrf_reloaded");
+  authPaused = false;
   return data;
 }
 
@@ -198,9 +210,9 @@ function fmtBytes(n) {
   return (n >= 100 || i === 0 ? nf0 : nf1).format(n) + " " + units[i];
 }
 
-function statusBadge(status) {
-  const cls = (status === "Running" || status === "Ready") ? "running" : status === "Stopped" ? "stopped" : "other";
-  return `<span class="badge ${cls}">${esc(status)}</span>`;
+function statusBadge(entry) {
+  const key = statusKey(entry);
+  return `<span class="badge ${key}">${esc(statusLabel(key))}</span>`;
 }
 
 function sdkChips(sdks) {
@@ -252,77 +264,125 @@ const jobLabels = {
   "uninstall-squad": "Removing coding squad",
 };
 
-function renderJobPanel(panel, jobId, onDone) {
-  panel.classList.remove("hidden");
-  const poll = async () => {
+const panelPollers = new WeakMap();
+const pollJitterSeed = (Math.random() * 0x7fffffff) | 0;
+
+function stopPanelPoll(panel) {
+  const st = panelPollers.get(panel);
+  if (st) {
+    st.cancelled = true;
+    clearTimeout(st.timer);
+    panelPollers.delete(panel);
+  }
+}
+
+function showPollError(panel, msg) {
+  let el = panel.querySelector("[data-poll-error]");
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "banner error";
+    el.setAttribute("data-poll-error", "");
+    panel.appendChild(el);
+  }
+  el.textContent = msg;
+}
+
+function clearPollError(panel) {
+  const el = panel.querySelector("[data-poll-error]");
+  if (el) el.remove();
+}
+
+function startPanelPoll(panel, tick, intervalMs, onFail) {
+  stopPanelPoll(panel);
+  const st = { cancelled: false, timer: null, attempt: 0 };
+  panelPollers.set(panel, st);
+  const run = async () => {
+    if (st.cancelled) return;
+    if (authPaused) { st.timer = setTimeout(run, 1000); return; }
     try {
-      const { job } = await api("/api/jobs/" + encodeURIComponent(jobId));
-      let html = `<h2>${esc(jobLabels[job.kind] || job.kind)} <span class="badge ${job.status === "done" ? "ok" : job.status === "error" ? "err" : "warn"}">${esc(job.status)}</span></h2>`;
-      for (const step of job.steps) {
-        html += `<div class="step ${esc(step.status)}"><span class="dot"></span><strong>${esc(step.name)}</strong><span class="muted">${esc(step.detail || "")}</span></div>`;
-      }
-      if (job.error) html += `<div class="banner error">${esc(job.error)}</div>`;
-      setHTML(panel, html);
-      if (job.status === "running") setTimeout(poll, 1500);
-      else if (onDone) onDone(job);
+      const done = await tick(st);
+      if (st.cancelled) return;
+      st.attempt = 0;
+      clearPollError(panel);
+      if (!done) st.timer = setTimeout(run, intervalMs);
     } catch (err) {
-      setHTML(panel, `<div class="banner error">${esc(err.message)}</div>`);
-      if (onDone) onDone({ status: "error", error: err.message });
+      if (st.cancelled) return;
+      if (err.status === 401 || authPaused) { st.timer = setTimeout(run, 1000); return; }
+      if (err.status === 404) {
+        showPollError(panel, err.message);
+        if (onFail) onFail(err);
+        return;
+      }
+      st.attempt++;
+      showPollError(panel, err.message);
+      st.timer = setTimeout(run, backoffDelay(st.attempt, pollJitterSeed));
     }
   };
-  poll();
+  run();
+}
+
+function renderJobPanel(panel, jobId, onDone) {
+  panel.classList.remove("hidden");
+  startPanelPoll(panel, async (st) => {
+    const { job } = await api("/api/jobs/" + encodeURIComponent(jobId));
+    if (st.cancelled) return true;
+    let html = `<h2>${esc(jobLabels[job.kind] || job.kind)} <span class="badge ${job.status === "done" ? "ok" : job.status === "error" ? "err" : "warn"}">${esc(job.status)}</span></h2>`;
+    for (const step of job.steps) {
+      html += `<div class="step ${esc(step.status)}"><span class="dot"></span><strong>${esc(step.name)}</strong><span class="muted">${esc(step.detail || "")}</span></div>`;
+    }
+    if (job.error) html += `<div class="banner error">${esc(job.error)}</div>`;
+    setHTML(panel, html);
+    if (job.status === "running") return false;
+    if (onDone) onDone(job);
+    return true;
+  }, 1500, (err) => { if (onDone) onDone({ status: "error", error: err.message }); });
 }
 
 function renderChangePanel(panel, changeId, onDone) {
   panel.classList.remove("hidden");
-  const poll = async () => {
-    try {
-      const { change } = await api("/api/changes/" + encodeURIComponent(changeId));
-      let html = `<h2>${esc(change.summary || change.kind)} <span class="badge ${change.ready ? (change.err ? "err" : "ok") : "warn"}">${esc(change.status)}</span></h2>`;
-      for (const task of change.tasks || []) {
-        const p = task.progress || {};
-        const pct = p.total > 0 ? Math.round((p.done / p.total) * 100) : (task.status === "Done" ? 100 : 0);
-        html += `<div class="step"><strong>${esc(task.summary || task.kind)}</strong></div>`;
-        html += `<div class="progress"><div data-p="${pct}" style="transform:scaleX(${pct / 100})"></div></div>`;
-        if (task.log && task.log.length) {
-          html += `<div class="log">${esc(task.log.slice(-8).join("\n"))}</div>`;
-        }
+  startPanelPoll(panel, async (st) => {
+    const { change } = await api("/api/changes/" + encodeURIComponent(changeId));
+    if (st.cancelled) return true;
+    let html = `<h2>${esc(change.summary || change.kind)} <span class="badge ${change.ready ? (change.err ? "err" : "ok") : "warn"}">${esc(change.status)}</span></h2>`;
+    for (const task of change.tasks || []) {
+      const p = task.progress || {};
+      const pct = p.total > 0 ? Math.round((p.done / p.total) * 100) : (task.status === "Done" ? 100 : 0);
+      html += `<div class="step"><strong>${esc(task.summary || task.kind)}</strong></div>`;
+      html += `<div class="progress"><div data-p="${pct}" style="transform:scaleX(${pct / 100})"></div></div>`;
+      if (task.log && task.log.length) {
+        html += `<div class="log">${esc(task.log.slice(-8).join("\n"))}</div>`;
       }
-      if (change.err) html += `<div class="banner error">${esc(change.err)}</div>`;
-      if (!change.ready) {
-        html += `<button class="danger" id="abort-change">Abort</button>`;
-      }
-      const prev = Array.from(panel.querySelectorAll(".progress > div")).map((b) => +b.dataset.p || 0);
-      const changed = setHTML(panel, html);
-      if (changed) {
-        panel.querySelectorAll(".progress > div").forEach((bar, i) => {
-          const target = +bar.dataset.p || 0;
-          const from = prev[i];
-          if (from !== undefined && from !== target) {
-            bar.style.transform = `scaleX(${from / 100})`;
-            requestAnimationFrame(() => requestAnimationFrame(() => {
-              bar.style.transform = `scaleX(${target / 100})`;
-            }));
-          }
-        });
-        const abortBtn = $("#abort-change");
-        if (abortBtn) abortBtn.onclick = async () => {
-          abortBtn.disabled = true;
-          try { await api("/api/changes/" + encodeURIComponent(changeId) + "/abort", { method: "POST", body: "{}" }); }
-          catch (err) { toast(err.message, "error"); abortBtn.disabled = false; }
-        };
-      }
-      if (!change.ready) setTimeout(poll, 1500);
-      else {
-        if (change.err) toast("Operation failed: " + change.err, "error");
-        else toast("Operation completed", "ok");
-        if (onDone) onDone(change);
-      }
-    } catch (err) {
-      setHTML(panel, `<div class="banner error">${esc(err.message)}</div>`);
     }
-  };
-  poll();
+    if (change.err) html += `<div class="banner error">${esc(change.err)}</div>`;
+    if (!change.ready) {
+      html += `<button class="danger" id="abort-change">Abort</button>`;
+    }
+    const prev = Array.from(panel.querySelectorAll(".progress > div")).map((b) => +b.dataset.p || 0);
+    const changed = setHTML(panel, html);
+    if (changed) {
+      panel.querySelectorAll(".progress > div").forEach((bar, i) => {
+        const target = +bar.dataset.p || 0;
+        const from = prev[i];
+        if (from !== undefined && from !== target) {
+          bar.style.transform = `scaleX(${from / 100})`;
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            bar.style.transform = `scaleX(${target / 100})`;
+          }));
+        }
+      });
+      const abortBtn = $("#abort-change");
+      if (abortBtn) abortBtn.onclick = async () => {
+        abortBtn.disabled = true;
+        try { await api("/api/changes/" + encodeURIComponent(changeId) + "/abort", { method: "POST", body: "{}" }); }
+        catch (err) { toast(err.message, "error"); abortBtn.disabled = false; }
+      };
+    }
+    if (!change.ready) return false;
+    if (change.err) toast("Operation failed: " + change.err, "error");
+    else toast("Operation completed", "ok");
+    if (onDone) onDone(change);
+    return true;
+  }, 1500);
 }
 
 const pages = {};
@@ -337,12 +397,13 @@ pages.inventory = () => {
     pollTimer = setInterval(load, secs * 1000);
   };
   const load = async () => {
-    if (document.hidden) return;
+    if (document.hidden || authPaused) return;
     try {
       snapshot = await api("/api/snapshot");
       render();
       schedule();
     } catch (err) {
+      if (err.status === 401) return;
       $("#daemon-error").textContent = err.message;
       $("#daemon-error").classList.remove("hidden");
       setConn(false, "workshopd unreachable: " + err.message);
@@ -369,34 +430,35 @@ pages.inventory = () => {
     $("#meta-info").title = absTime(snapshot.takenAt);
 
     const q = $("#search").value.toLowerCase();
-    const filter = $("#status-filter").value;
+    const filterVal = $("#status-filter").value;
+    const filterKey = filterVal ? statusKey({ status: filterVal }) : "";
     setConn(!snapshot.daemonError, snapshot.daemonError
       ? "workshopd unreachable: " + snapshot.daemonError
       : "workshopd " + (snapshot.daemonVersion || "?") + " · connected");
 
     const all = snapshot.entries || [];
-    const counts = { "Running": 0, "Stopped": 0, "Not launched": 0 };
+    const counts = { running: 0, stopped: 0, other: 0 };
     let outdated = 0;
     for (const e of all) {
-      if (counts[e.status] !== undefined) counts[e.status]++;
+      counts[statusKey(e)]++;
       if (e.opencode && e.opencode.installed && e.opencode.latest && !e.opencode.upToDate) outdated++;
     }
     const orphans = snapshot.orphans || [];
     const attention = outdated + orphans.length;
-    const tile = (status, cls) => `
-      <button type="button" class="kpi" data-kpi="${esc(status)}" aria-pressed="${filter === status}" title="Filter: ${esc(status)}">
-        <span class="kpi-label"><span class="kpi-dot ${cls}"></span>${esc(status)}</span>
-        <span class="kpi-num">${counts[status]}</span>
+    const tile = (key, cls) => `
+      <button type="button" class="kpi" data-kpi="${key}" aria-pressed="${filterKey === key}" title="Filter: ${esc(statusLabel(key))}">
+        <span class="kpi-label"><span class="kpi-dot ${cls}"></span>${esc(statusLabel(key))}</span>
+        <span class="kpi-num">${counts[key]}</span>
       </button>`;
     setHTML($("#fleet"),
-      tile("Running", "running") + tile("Stopped", "stopped") + tile("Not launched", "other") +
+      tile("running", "running") + tile("stopped", "stopped") + tile("other", "other") +
       `<div class="kpi static${attention ? " attention" : ""}" title="${outdated} outdated opencode · ${orphans.length} orphaned instances">
         <span class="kpi-label"><span class="kpi-dot warn"></span>Attention</span>
         <span class="kpi-num">${attention}</span>
       </div>`);
 
     const entries = all.filter((e) => {
-      if (filter && e.status !== filter) return false;
+      if (filterKey && statusKey(e) !== filterKey) return false;
       if (q && !(e.name.toLowerCase().includes(q) || e.projectPath.toLowerCase().includes(q))) return false;
       return true;
     });
@@ -437,7 +499,7 @@ pages.inventory = () => {
         <td><a href="/w/${esc(e.projectId)}/${esc(e.name)}"><strong>${esc(e.name)}</strong></a><br>
           <button class="shell-btn" data-terminal="${esc(e.projectId)}/${esc(e.name)}">${termIcon}Terminal</button></td>
         <td class="folder" title="${esc(e.projectPath)}"><div class="pathcell"><span>${esc(e.projectPath)}</span>${copyBtn(e.projectPath)}</div></td>
-        <td>${statusBadge(e.status)}</td>
+        <td>${statusBadge(e)}</td>
         <td>${sdkChips(e.sdks)}</td>
         <td>${oc}</td>
         <td>${git}</td>
@@ -461,7 +523,7 @@ pages.inventory = () => {
 
     $("#orphans-section").classList.toggle("hidden", orphans.length === 0);
     setHTML($("#orphans"), orphans.map((o) =>
-      `<li><code>${esc(o.instance)}</code> ${statusBadge(o.status)} <span class="muted" title="${esc(absTime(o.createdAt))}">created ${relTime(o.createdAt)}</span></li>`).join(""));
+      `<li><code>${esc(o.instance)}</code> ${statusBadge(o)} <span class="muted" title="${esc(absTime(o.createdAt))}">created ${relTime(o.createdAt)}</span></li>`).join(""));
   };
   const params = new URLSearchParams(location.search);
   $("#search").value = params.get("q") || "";
@@ -484,7 +546,10 @@ pages.inventory = () => {
     const kpi = e.target.closest("[data-kpi]");
     if (!kpi) return;
     const sel = $("#status-filter");
-    sel.value = sel.value === kpi.dataset.kpi ? "" : kpi.dataset.kpi;
+    const key = kpi.dataset.kpi;
+    const current = sel.value ? statusKey({ status: sel.value }) : "";
+    const opt = Array.from(sel.options).find((o) => o.value && statusKey({ status: o.value }) === key);
+    sel.value = current === key ? "" : (opt ? opt.value : "");
     syncURL();
     render();
   });
@@ -551,13 +616,14 @@ pages.detail = () => {
   let devicesBusy = false;
 
   const load = async () => {
-    if (document.hidden) return;
+    if (document.hidden || authPaused) return;
     try {
       const data = await api(`/api/workshops/${encodeURIComponent(pid)}/${encodeURIComponent(name)}`);
       entry = data.entry;
       render(data);
       setConn(true, "workshopd connected");
     } catch (err) {
+      if (err.status === 401) return;
       setHTML($("#detail-header"), `<div class="banner error">${esc(err.message)}</div>`);
       setConn(false, "workshopd unreachable: " + err.message);
     }
@@ -569,7 +635,7 @@ pages.detail = () => {
   const render = (data) => {
     const e = data.entry;
     setHTML($("#detail-header"), `
-      <h1>${esc(e.name)} ${statusBadge(e.status)}</h1>
+      <h1>${esc(e.name)} ${statusBadge(e)}</h1>
       <p class="muted"><code>${esc(e.projectPath)}</code> ${copyBtn(e.projectPath)}</p>` +
       (!e.launched ? `<div class="banner warn">This workshop is not launched. The definition file is kept on disk, so <strong>Launch</strong> recreates the environment from scratch. To remove it from the list entirely, delete its definition file (workshop.yaml or .workshop/${esc(e.name)}.yaml) in the project folder.</div>` : ""));
 
@@ -763,6 +829,7 @@ pages.detail = () => {
   };
 
   const loadDevices = async () => {
+    if (authPaused) return;
     const listEl = $("#devices-list");
     const serialsEl = $("#serials-list");
     try {
@@ -798,6 +865,7 @@ pages.detail = () => {
           </div>`).join(""));
       }
     } catch (err) {
+      if (err.status === 401) return;
       setHTML(listEl, `<div class="banner warn">${esc(err.message)}</div>`);
       setHTML(serialsEl, "");
     }
@@ -874,28 +942,99 @@ pages.spawn = () => {
   };
   $("#sdk-add-opencode").onclick = () => addSdk("opencode");
 
-  let searchTimer;
-  $("#sdk-search").oninput = () => {
+  const searchEl = $("#sdk-search");
+  const resultsEl = $("#sdk-results");
+  searchEl.setAttribute("role", "combobox");
+  searchEl.setAttribute("aria-expanded", "false");
+  searchEl.setAttribute("aria-controls", "sdk-results");
+  searchEl.setAttribute("aria-autocomplete", "list");
+  resultsEl.setAttribute("role", "listbox");
+  resultsEl.setAttribute("aria-label", "SDK search results");
+
+  let searchTimer = null;
+  let searchAbort = null;
+  let searchSeq = 0;
+  let activeResult = -1;
+
+  const setActive = (i) => {
+    const opts = resultsEl.querySelectorAll('[role="option"]');
+    if (!opts.length) return;
+    activeResult = Math.max(0, Math.min(opts.length - 1, i));
+    opts.forEach((el, j) => {
+      const on = j === activeResult;
+      el.classList.toggle("active", on);
+      el.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    searchEl.setAttribute("aria-activedescendant", opts[activeResult].id);
+    opts[activeResult].scrollIntoView({ block: "nearest" });
+  };
+  const closeResults = () => {
+    activeResult = -1;
+    searchEl.setAttribute("aria-expanded", "false");
+    searchEl.removeAttribute("aria-activedescendant");
+    setHTML(resultsEl, "");
+  };
+  const renderResults = (sdks) => {
+    const list = (sdks || []).slice(0, 12);
+    activeResult = -1;
+    searchEl.removeAttribute("aria-activedescendant");
+    searchEl.setAttribute("aria-expanded", list.length ? "true" : "false");
+    setHTML(resultsEl, list.length ? list.map((s, i) => `
+      <div class="sdk-result" role="option" id="sdk-opt-${i}" aria-selected="false">
+        <strong>${esc(s.name)}</strong>
+        <span class="muted">${esc(s.summary || "")}</span>
+        <span class="spacer"></span>
+        <button type="button" class="secondary" data-add="${esc(s.name)}">Add</button>
+      </div>`).join("") : `<p class="muted">No SDKs found.</p>`);
+    resultsEl.querySelectorAll("[data-add]").forEach((btn) => {
+      btn.onclick = () => addSdk(btn.dataset.add);
+    });
+  };
+
+  searchEl.oninput = () => {
     clearTimeout(searchTimer);
-    const q = $("#sdk-search").value.trim();
-    if (!q) { setHTML($("#sdk-results"), ""); return; }
+    searchSeq++;
+    if (searchAbort) { searchAbort.abort(); searchAbort = null; }
+    const q = searchEl.value.trim();
+    if (!q) { closeResults(); return; }
     searchTimer = setTimeout(async () => {
-      setHTML($("#sdk-results"), `<p class="muted">Searching…</p>`);
+      const seq = ++searchSeq;
+      const ctrl = new AbortController();
+      searchAbort = ctrl;
+      setHTML(resultsEl, `<p class="muted">Searching…</p>`);
       try {
-        const { sdks } = await api("/api/sdks/find?q=" + encodeURIComponent(q));
-        setHTML($("#sdk-results"), (sdks || []).slice(0, 12).map((s) => `
-          <div class="sdk-result">
-            <strong>${esc(s.name)}</strong>
-            <span class="muted">${esc(s.summary || "")}</span>
-            <span class="spacer"></span>
-            <button type="button" class="secondary" data-add="${esc(s.name)}">Add</button>
-          </div>`).join("") || `<p class="muted">No SDKs found.</p>`);
-        document.querySelectorAll("[data-add]").forEach((btn) => {
-          btn.onclick = () => addSdk(btn.dataset.add);
-        });
-      } catch (err) { toast(err.message, "error"); }
+        const { sdks } = await api("/api/sdks/find?q=" + encodeURIComponent(q), { signal: ctrl.signal });
+        if (seq !== searchSeq) return;
+        renderResults(sdks);
+      } catch (err) {
+        if (err.name === "AbortError" || seq !== searchSeq) return;
+        toast(err.message, "error");
+      } finally {
+        if (searchAbort === ctrl) searchAbort = null;
+      }
     }, 350);
   };
+  searchEl.addEventListener("keydown", (e) => {
+    const opts = resultsEl.querySelectorAll('[role="option"]');
+    if (e.key === "ArrowDown" && opts.length) {
+      e.preventDefault();
+      setActive(activeResult + 1);
+    } else if (e.key === "ArrowUp" && opts.length) {
+      e.preventDefault();
+      setActive(activeResult <= 0 ? opts.length - 1 : activeResult - 1);
+    } else if (e.key === "Enter" && opts.length) {
+      e.preventDefault();
+      if (activeResult >= 0 && opts[activeResult]) {
+        const btn = opts[activeResult].querySelector("[data-add]");
+        if (btn) addSdk(btn.dataset.add);
+      }
+    } else if (e.key === "Escape" && opts.length) {
+      e.preventDefault();
+      searchSeq++;
+      if (searchAbort) { searchAbort.abort(); searchAbort = null; }
+      closeResults();
+    }
+  });
 
   $("#spawn-form").onsubmit = async (ev) => {
     ev.preventDefault();

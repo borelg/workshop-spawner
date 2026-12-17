@@ -434,6 +434,7 @@ body.modal-open { overflow: hidden; }
 .sdk-result { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--border-soft); }
 .sdk-result:last-child { border-bottom: none; }
 .sdk-result:hover { background: var(--row-hover); }
+.sdk-result.active { background: var(--row-hover); }
 .sdk-selected-item { display: flex; align-items: center; gap: 10px; padding: 7px 0; flex-wrap: wrap; }
 .sdk-selected-item input { width: 220px; }
 
