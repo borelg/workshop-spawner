@@ -102,9 +102,9 @@ func TestNextRestartDelay(t *testing.T) {
 }
 
 func TestStartSurvivesRepeatedExitsAndNeverOrphans(t *testing.T) {
-	oldTimeout := socketTimeout
-	socketTimeout = 150 * time.Millisecond
-	defer func() { socketTimeout = oldTimeout }()
+	oldTimeout := socketTimeout.Load()
+	socketTimeout.Store(int64(150 * time.Millisecond))
+	defer socketTimeout.Store(oldTimeout)
 
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target.sock")

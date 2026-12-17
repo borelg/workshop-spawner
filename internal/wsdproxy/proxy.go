@@ -2,6 +2,7 @@ package wsdproxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -19,7 +21,17 @@ const (
 	restartDelayMax = 30 * time.Second
 )
 
-var socketTimeout = 5 * time.Second
+// socketTimeout bounds each readiness wait, in nanoseconds. Atomic because
+// tests tune it while supervisor goroutines may be reading; zero means the
+// 5s default.
+var socketTimeout atomic.Int64
+
+func socketWaitTimeout() time.Duration {
+	if d := socketTimeout.Load(); d > 0 {
+		return time.Duration(d)
+	}
+	return 5 * time.Second
+}
 
 func nextRestartDelay(d time.Duration) time.Duration {
 	return min(d*2, restartDelayMax)
@@ -63,7 +75,7 @@ func Start(ctx context.Context, uid, gid int, groups []uint32, target string) (s
 		os.RemoveAll(dir)
 		return "", nil, fmt.Errorf("cannot start workshopd proxy: %w", err)
 	}
-	if err := waitForSocket(listen, socketTimeout); err != nil {
+	if err := waitForSocket(listen, socketWaitTimeout()); err != nil {
 		cmd.Process.Kill()
 		cmd.Wait()
 		os.RemoveAll(dir)
@@ -104,6 +116,10 @@ func Start(ctx context.Context, uid, gid int, groups []uint32, target string) (s
 					return
 				default:
 				}
+				// The previous child is dead and reaped; a killed child
+				// never unlinks its socket file, and Run cannot bind over
+				// it (EADDRINUSE). Remove only our own socket path.
+				os.Remove(listen)
 				next := newCmd()
 				if err := next.Start(); err != nil {
 					mu.Unlock()
@@ -113,7 +129,7 @@ func Start(ctx context.Context, uid, gid int, groups []uint32, target string) (s
 				}
 				cmd = next
 				mu.Unlock()
-				if err := waitForSocket(listen, socketTimeout); err != nil {
+				if err := waitForSocket(listen, socketWaitTimeout()); err != nil {
 					log.Printf("workshopd proxy socket did not reappear: %v", err)
 					next.Process.Kill()
 					next.Wait()
@@ -141,15 +157,27 @@ func Start(ctx context.Context, uid, gid int, groups []uint32, target string) (s
 	return listen, cleanup, nil
 }
 
+// waitForSocket reports readiness only when something accepts connections:
+// a stale socket file left by a killed child must not count as ready. A
+// socket file that refuses connections is stale — no listener can appear on
+// it — so fail fast and let the supervisor unlink and respawn. A missing
+// file keeps the full grace period for a child that is still starting.
 func waitForSocket(path string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if info, err := os.Stat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+		conn, err := net.DialTimeout("unix", path, 100*time.Millisecond)
+		if err == nil {
+			conn.Close()
 			return nil
+		}
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			if info, statErr := os.Stat(path); statErr == nil && info.Mode()&os.ModeSocket != 0 {
+				return fmt.Errorf("proxy socket %s is stale (connection refused)", path)
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return fmt.Errorf("proxy socket %s did not appear within %s", path, timeout)
+	return fmt.Errorf("proxy socket %s not ready within %s", path, timeout)
 }
 
 func Run(listen, target string) error {
