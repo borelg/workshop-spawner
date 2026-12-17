@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -318,13 +319,16 @@ func (s *Server) apiGetOCConfig(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		resp["config"] = starterConfig
 	} else {
-		masked, err := oc.Mask(raw)
-		if err != nil {
-			resp["config"] = string(raw)
-			resp["warning"] = "config is not valid JSON; showing raw content"
-		} else {
-			resp["config"] = string(masked)
+		masked, maskErr := oc.Mask(raw)
+		if !json.Valid(raw) || maskErr != nil {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"ok":      false,
+				"error":   "stored config is not valid JSON",
+				"invalid": true,
+			})
+			return
 		}
+		resp["config"] = string(masked)
 	}
 	writeOK(w, resp)
 }

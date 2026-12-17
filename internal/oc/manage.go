@@ -3,6 +3,7 @@ package oc
 import (
 	"context"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"sync"
@@ -162,18 +163,14 @@ func (m *Manager) ApplyConfig(ctx context.Context, projectID, name string, runni
 	plug := &wsd.PlugRef{ProjectID: projectID, Workshop: name, Sdk: "opencode", Name: "opencode-config"}
 	changeID, err := m.Client.Remount(ctx, plug, m.Store.Dir)
 	if err != nil {
-		return fmt.Errorf("remount: %w", err)
+		return m.recoverStopped(ctx, projectID, name, running, fmt.Errorf("remount: %w", err))
 	}
 	if err := m.waitChange(ctx, changeID, "remount"); err != nil {
-		return err
+		return m.recoverStopped(ctx, projectID, name, running, err)
 	}
 	if running {
-		changeID, err := m.Client.Start(ctx, projectID, []string{name})
-		if err != nil {
-			return fmt.Errorf("start: %w", err)
-		}
-		if err := m.waitChange(ctx, changeID, "start"); err != nil {
-			return err
+		if err := m.startWorkshop(ctx, projectID, name); err != nil {
+			return m.recoverStopped(ctx, projectID, name, running, err)
 		}
 		root := 0
 		res, err := m.Client.Exec(ctx, projectID, name, wsd.ExecOptions{
@@ -187,6 +184,31 @@ func (m *Manager) ApplyConfig(ctx context.Context, projectID, name string, runni
 		}
 	}
 	return nil
+}
+
+func (m *Manager) startWorkshop(ctx context.Context, projectID, name string) error {
+	changeID, err := m.Client.Start(ctx, projectID, []string{name})
+	if err != nil {
+		return fmt.Errorf("start: %w", err)
+	}
+	return m.waitChange(ctx, changeID, "start")
+}
+
+// recoverStopped attempts a best-effort restart of a workshop stopped for
+// apply, so a failed apply never leaves it stopped, and reports the outcome
+// alongside the original failure.
+func (m *Manager) recoverStopped(ctx context.Context, projectID, name string, running bool, cause error) error {
+	if !running {
+		return cause
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := m.startWorkshop(rctx, projectID, name); err != nil {
+		log.Printf("apply config %s/%s: %v; restart failed: %v", projectID, name, cause, err)
+		return fmt.Errorf("%w; restart failed (%v), workshop left stopped", cause, err)
+	}
+	log.Printf("apply config %s/%s: %v; workshop restarted", projectID, name, cause)
+	return fmt.Errorf("%w; workshop restarted", cause)
 }
 
 func ConfigSource(sdks []*wsd.Sdk) string {

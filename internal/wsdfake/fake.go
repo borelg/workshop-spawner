@@ -37,6 +37,10 @@ type Daemon struct {
 	Exec       ExecBehavior
 	SysVersion string
 
+	// FailNext makes the next change of each kind fail with the mapped
+	// error message (one-shot per kind).
+	FailNext map[string]string
+
 	LastExec    map[string]any
 	LastRemount map[string]any
 	LastAction  map[string]any
@@ -80,6 +84,10 @@ func (d *Daemon) newChangeLocked(kind, summary string) string {
 	d.Changes[id] = &wsd.Change{
 		ID: id, Kind: kind, Summary: summary, Status: "Done", Ready: true,
 		SpawnTime: time.Now(), ReadyTime: time.Now(),
+	}
+	if msg, ok := d.FailNext[kind]; ok {
+		d.Changes[id].Err = msg
+		delete(d.FailNext, kind)
 	}
 	return id
 }
@@ -214,6 +222,9 @@ func (d *Daemon) serveProjects(w http.ResponseWriter, r *http.Request, p string)
 			d.LastAction = body
 			action, _ := body["action"].(string)
 			id := d.newChangeLocked(action, action)
+			if d.Changes[id].Err == "" {
+				d.applyActionStatusLocked(projectID, action, body["names"])
+			}
 			d.async(w, nil, id)
 		default:
 			d.apiError(w, 405, "method-not-allowed", "bad method")
@@ -264,6 +275,30 @@ func (d *Daemon) serveProjects(w http.ResponseWriter, r *http.Request, p string)
 		}
 	}
 	d.apiError(w, 404, "not-found", "no such endpoint: "+p)
+}
+
+func (d *Daemon) applyActionStatusLocked(projectID, action string, names any) {
+	status := ""
+	switch action {
+	case "stop":
+		status = "Stopped"
+	case "start":
+		status = "Running"
+	default:
+		return
+	}
+	ws := d.Workshops[projectID]
+	if ws == nil {
+		return
+	}
+	list, _ := names.([]any)
+	for _, wi := range ws.Workshops {
+		for _, n := range list {
+			if ns, _ := n.(string); ns == wi.Name {
+				wi.Status = status
+			}
+		}
+	}
 }
 
 func (d *Daemon) serveTaskWS(w http.ResponseWriter, r *http.Request, behavior ExecBehavior) {

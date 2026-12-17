@@ -177,6 +177,83 @@ func TestSaveRefusesSymlinkedDir(t *testing.T) {
 	}
 }
 
+func applyFixture(t *testing.T) (*oc.Manager, *wsdfake.Daemon) {
+	t.Helper()
+	c, fd := wsdfake.New(t)
+	fd.Workshops["p1"] = &wsd.Workshops{Workshops: []*wsd.WorkshopInfo{{
+		ProjectID: "p1", Name: "dev", Status: "Running",
+	}}}
+	dir := filepath.Join(t.TempDir(), "central")
+	store := oc.NewStore(dir, os.Getuid(), os.Getgid())
+	return oc.NewManager(c, store, nil), fd
+}
+
+func TestApplyConfigRestartsAfterRemountFailure(t *testing.T) {
+	m, fd := applyFixture(t)
+	fd.FailNext = map[string]string{"remount": "mount denied"}
+	err := m.ApplyConfig(context.Background(), "p1", "dev", true)
+	if err == nil {
+		t.Fatal("expected partial failure from remount")
+	}
+	if !strings.Contains(err.Error(), "remount") || !strings.Contains(err.Error(), "workshop restarted") {
+		t.Fatalf("error must report remount failure and restart: %v", err)
+	}
+	if got := fd.Workshops["p1"].Workshops[0].Status; got != "Running" {
+		t.Fatalf("workshop left %s after failed apply", got)
+	}
+	if fd.LastAction["action"] != "start" {
+		t.Fatalf("expected restart attempt, last action: %+v", fd.LastAction)
+	}
+}
+
+func TestApplyConfigRestartsAfterStartFailure(t *testing.T) {
+	m, fd := applyFixture(t)
+	fd.FailNext = map[string]string{"start": "start denied"}
+	err := m.ApplyConfig(context.Background(), "p1", "dev", true)
+	if err == nil {
+		t.Fatal("expected partial failure from start")
+	}
+	if !strings.Contains(err.Error(), "start") || !strings.Contains(err.Error(), "workshop restarted") {
+		t.Fatalf("error must report start failure and restart: %v", err)
+	}
+	if got := fd.Workshops["p1"].Workshops[0].Status; got != "Running" {
+		t.Fatalf("workshop left %s after failed apply", got)
+	}
+	starts := 0
+	for _, chg := range fd.Changes {
+		if chg.Kind == "start" {
+			starts++
+		}
+	}
+	if starts != 2 {
+		t.Fatalf("expected initial start plus best-effort restart, got %d start changes", starts)
+	}
+}
+
+func TestApplyConfigVisibilityFailureLeavesRunning(t *testing.T) {
+	m, fd := applyFixture(t)
+	fd.Exec = wsdfake.ExecBehavior{ExitCode: 1}
+	err := m.ApplyConfig(context.Background(), "p1", "dev", true)
+	if err == nil || !strings.Contains(err.Error(), "not visible") {
+		t.Fatalf("expected config visibility failure, got %v", err)
+	}
+	if got := fd.Workshops["p1"].Workshops[0].Status; got != "Running" {
+		t.Fatalf("workshop left %s after visibility failure", got)
+	}
+}
+
+func TestApplyConfigStoppedWorkshopNoRestart(t *testing.T) {
+	m, fd := applyFixture(t)
+	fd.FailNext = map[string]string{"remount": "mount denied"}
+	err := m.ApplyConfig(context.Background(), "p1", "dev", false)
+	if err == nil || !strings.Contains(err.Error(), "remount") {
+		t.Fatalf("expected remount failure, got %v", err)
+	}
+	if fd.LastAction != nil {
+		t.Fatalf("stopped workshop must not be started: %+v", fd.LastAction)
+	}
+}
+
 func TestNpmLatest(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

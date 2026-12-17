@@ -46,7 +46,12 @@ async function api(path, opts = {}) {
   }
   let data = {};
   try { data = await rsp.json(); } catch { /* non-JSON */ }
-  if (!rsp.ok || data.ok === false) throw new Error(data.error || rsp.statusText);
+  if (!rsp.ok || data.ok === false) {
+    const err = new Error(data.error || rsp.statusText);
+    err.status = rsp.status;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -934,6 +939,10 @@ pages.config = () => {
   window.addEventListener("beforeunload", (e) => {
     if (dirty()) { e.preventDefault(); e.returnValue = ""; }
   });
+  const setBlocked = (blocked) => {
+    $("#config-editor").disabled = blocked;
+    $("#config-save").disabled = blocked;
+  };
   const load = async () => {
     try {
       const data = await api("/api/opencode/config");
@@ -944,9 +953,28 @@ pages.config = () => {
         (data.exists ? "Existing config loaded." : "No config yet — a starter template is shown.") +
         (data.latest ? ` Latest opencode on npm: ${data.latest}.` : "");
       $("#config-error").classList.add("hidden");
-    } catch (err) { toast(err.message, "error"); }
+      setBlocked(false);
+    } catch (err) {
+      if (err.status === 422 && err.data && err.data.invalid) {
+        $("#config-error").textContent =
+          "The stored config is not valid JSON. It is hidden to protect API keys. Fix the file on disk, then reload.";
+        $("#config-error").classList.remove("hidden");
+        $("#config-editor").value = "";
+        savedValue = null;
+        setBlocked(true);
+        return;
+      }
+      toast(err.message, "error");
+    }
   };
   $("#config-save").onclick = async () => {
+    try {
+      JSON.parse($("#config-editor").value);
+    } catch (err) {
+      $("#config-error").textContent = `Invalid JSON: ${err.message}`;
+      $("#config-error").classList.remove("hidden");
+      return;
+    }
     const btn = $("#config-save");
     btn.disabled = true;
     btn.textContent = "Saving…";

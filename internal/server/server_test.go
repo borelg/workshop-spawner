@@ -495,6 +495,72 @@ func TestOCConfigRoundtrip(t *testing.T) {
 	}
 }
 
+func TestGetConfigInvalidStoredFailsClosed(t *testing.T) {
+	env := newTestEnv(t, nil)
+	const secret = "sk-plant-secret-9f8e7d"
+	path := filepath.Join(env.cfg.OpencodeConfigDir, "opencode.json")
+	if err := os.MkdirAll(env.cfg.OpencodeConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bad := `{"provider":{"p":{"options":{"apiKey":"` + secret + `"}}`
+	if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rsp, data := env.do(t, "GET", "/api/opencode/config", "", false)
+	if rsp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid stored config: got %d, want 422", rsp.StatusCode)
+	}
+	if data["ok"] != false || data["invalid"] != true || data["error"] != "stored config is not valid JSON" {
+		t.Fatalf("unexpected 422 body: %v", data)
+	}
+	if _, hasConfig := data["config"]; hasConfig {
+		t.Fatalf("422 body must not carry config content: %v", data)
+	}
+	body, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), secret) {
+		t.Fatal("422 body leaks key material")
+	}
+	good := `{"provider":{"p":{"options":{"apiKey":"` + secret + `"}}}}`
+	if err := os.WriteFile(path, []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rsp, data = env.do(t, "GET", "/api/opencode/config", "", false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("valid stored config: %d", rsp.StatusCode)
+	}
+	cfg, _ := data["config"].(string)
+	if strings.Contains(cfg, secret) || !strings.Contains(cfg, oc.MaskSentinel) {
+		t.Fatalf("valid config masking regressed: %s", cfg)
+	}
+}
+
+func TestApplyJobReportsRestartAfterFailure(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.fd.FailNext = map[string]string{"remount": "mount denied"}
+	rsp, data := env.do(t, "POST", "/api/opencode/apply", `{"all":true}`, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("apply: %d %v", rsp.StatusCode, data)
+	}
+	job := waitForJob(t, env, data["jobId"].(string))
+	if job["status"] != "error" {
+		t.Fatalf("expected failed apply job, got %v", job)
+	}
+	if !strings.Contains(job["error"].(string), "workshop restarted") {
+		t.Fatalf("job error must note the restart: %v", job["error"])
+	}
+	steps := job["steps"].([]any)
+	detail, _ := steps[0].(map[string]any)["detail"].(string)
+	if !strings.Contains(detail, "workshop restarted") {
+		t.Fatalf("step detail must note the restart: %s", detail)
+	}
+	if got := env.fd.Workshops["p1"].Workshops[0].Status; got != "Running" {
+		t.Fatalf("workshop left %s after failed apply", got)
+	}
+}
+
 func TestApplyAndUpgrade(t *testing.T) {
 	env := newTestEnv(t, nil)
 	env.fd.Exec = wsdfake.ExecBehavior{Stdout: "1.20.0\n"}
