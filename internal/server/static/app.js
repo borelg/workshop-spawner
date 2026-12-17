@@ -105,6 +105,7 @@ function toast(msg, kind = "ok", action = null) {
 let modalOpen = false;
 function openModal(opts) {
   if (modalOpen) return Promise.resolve(opts.input ? null : false);
+  if (jobsPanelOpen) closeJobsPanel();
   modalOpen = true;
   return new Promise((resolve) => {
     const backdrop = $("#modal-backdrop");
@@ -509,6 +510,113 @@ function renderChangePanel(panel, changeId, onDone) {
   }, 1500, (err) => { if (onDone) onDone({ status: "error", error: err.message }); });
 }
 
+let jobsData = null;
+let jobsIntervalSecs = 5;
+let jobsPanelOpen = false;
+let jobsPrevFocus = null;
+let jobsPollStarted = false;
+const cancellingJobs = new Set();
+const jobsPoll = { timer: null, attempt: 0 };
+
+function setJobsInterval(secs) {
+  jobsIntervalSecs = Math.max(2, Number(secs) || 5);
+}
+
+function renderJobsBadge() {
+  const badge = $("#jobs-badge");
+  if (!badge) return;
+  const running = (jobsData || []).filter((j) => j.status === "running").length;
+  badge.classList.toggle("hidden", running === 0);
+  const count = $("#jobs-count");
+  const text = String(running);
+  if (count.textContent !== text) count.textContent = text;
+}
+
+function jobCardHTML(job) {
+  const cls = job.status === "done" ? "ok" : job.status === "error" ? "err" : "warn";
+  const cancel = job.status === "running"
+    ? `<button class="danger" data-cancel-job="${esc(job.id)}"${cancellingJobs.has(job.id) ? " disabled" : ""}>Cancel</button>`
+    : "";
+  let html = `<div class="job-card">
+    <div class="job-head">
+      <strong>${esc(jobLabels[job.kind] || job.kind)}</strong>
+      <span class="badge ${cls}">${esc(job.status)}</span>
+      <span class="spacer"></span>
+      <span class="muted" title="${esc(absTime(job.createdAt))}">${esc(relTime(job.createdAt))}</span>
+      ${cancel}
+    </div>`;
+  for (const step of job.steps || []) {
+    html += `<div class="step ${esc(step.status)}"><span class="dot"></span><strong>${esc(step.name)}</strong><span class="muted">${esc(step.detail || "")}</span></div>`;
+  }
+  if (job.error) html += `<div class="banner error">${esc(job.error)}</div>`;
+  return html + `</div>`;
+}
+
+function renderJobsPanel() {
+  if (!jobsPanelOpen) return;
+  if (!jobsData) { setHTML($("#jobs-list"), `<p class="muted">Loading jobs…</p>`); return; }
+  if (!jobsData.length) { setHTML($("#jobs-list"), `<p class="muted">No active or recent jobs.</p>`); return; }
+  setHTML($("#jobs-list"), jobsData.map(jobCardHTML).join(""));
+}
+
+async function refreshJobs() {
+  const data = await api("/api/jobs");
+  jobsData = data.jobs || [];
+  renderJobsBadge();
+  renderJobsPanel();
+}
+
+function openJobsPanel() {
+  if (jobsPanelOpen || modalOpen) return;
+  jobsPanelOpen = true;
+  jobsPrevFocus = document.activeElement;
+  renderJobsPanel();
+  $("#jobs-backdrop").classList.remove("hidden");
+  document.body.classList.add("modal-open");
+  document.addEventListener("keydown", jobsPanelKey, true);
+  $("#jobs-close").focus();
+}
+
+function closeJobsPanel() {
+  if (!jobsPanelOpen) return;
+  jobsPanelOpen = false;
+  $("#jobs-backdrop").classList.add("hidden");
+  document.body.classList.remove("modal-open");
+  document.removeEventListener("keydown", jobsPanelKey, true);
+  if (jobsPrevFocus && jobsPrevFocus.isConnected) jobsPrevFocus.focus({ preventScroll: true });
+}
+
+function jobsPanelKey(e) {
+  if (e.key === "Escape") { e.preventDefault(); closeJobsPanel(); return; }
+  if (e.key !== "Tab") return;
+  const f = Array.from($("#jobs-backdrop").querySelectorAll("button"))
+    .filter((el) => !el.disabled && el.offsetParent !== null);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+async function pollJobs() {
+  if (authPaused) { jobsPoll.timer = setTimeout(pollJobs, 1000); return; }
+  try {
+    await refreshJobs();
+    jobsPoll.attempt = 0;
+    jobsPoll.timer = setTimeout(pollJobs, jobsIntervalSecs * 1000);
+  } catch (err) {
+    if (err.status === 401 || authPaused) { jobsPoll.timer = setTimeout(pollJobs, 1000); return; }
+    jobsPoll.attempt++;
+    jobsPoll.timer = setTimeout(pollJobs, backoffDelay(jobsPoll.attempt, pollJitterSeed));
+  }
+}
+
+function startJobsPoller() {
+  if (jobsPollStarted) return;
+  jobsPollStarted = true;
+  api("/api/snapshot").then((snap) => setJobsInterval(snap.refreshInterval)).catch(() => {});
+  pollJobs();
+}
+
 const pages = {};
 
 pages.inventory = () => {
@@ -519,6 +627,7 @@ pages.inventory = () => {
   const schedule = () => {
     clearInterval(pollTimer);
     const secs = Math.max(2, snapshot && snapshot.refreshInterval ? snapshot.refreshInterval : 5);
+    setJobsInterval(secs);
     pollTimer = setInterval(load, secs * 1000);
   };
   const load = async () => {
@@ -1012,6 +1121,7 @@ pages.detail = () => {
   let pollTimer = null;
   const schedule = (secs) => {
     clearInterval(pollTimer);
+    setJobsInterval(secs);
     pollTimer = setInterval(load, Math.max(2, secs || 5) * 1000);
   };
   load();
@@ -1370,4 +1480,25 @@ document.addEventListener("keydown", (e) => {
   const s = $("#search");
   if (s) { e.preventDefault(); s.focus(); }
 });
+$("#jobs-badge").onclick = openJobsPanel;
+$("#jobs-close").onclick = closeJobsPanel;
+$("#jobs-backdrop").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeJobsPanel(); });
+$("#jobs-list").addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-cancel-job]");
+  if (!btn) return;
+  const id = btn.dataset.cancelJob;
+  if (cancellingJobs.has(id)) return;
+  cancellingJobs.add(id);
+  btn.disabled = true;
+  try {
+    await api("/api/jobs/" + encodeURIComponent(id) + "/cancel", { method: "POST", body: "{}" });
+    await refreshJobs();
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    cancellingJobs.delete(id);
+    renderJobsPanel();
+  }
+});
+startJobsPoller();
 if (pages[page]) pages[page]();

@@ -213,6 +213,43 @@ func TestPagesRender(t *testing.T) {
 	}
 }
 
+// T11 smoke: the badge and jobs panel are served on EVERY page (the reattach
+// point after navigation), and the embedded app.js carries the shared poller.
+func TestJobsUIPresentOnEveryPage(t *testing.T) {
+	env := newTestEnv(t, nil)
+	for _, path := range []string{"/", "/spawn", "/config", "/settings", "/w/p1/dev"} {
+		rsp, err := http.Get(env.http.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(rsp.Body)
+		rsp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rsp.StatusCode != 200 {
+			t.Fatalf("page %s: status %d", path, rsp.StatusCode)
+		}
+		for _, marker := range []string{`id="jobs-badge"`, `id="jobs-backdrop"`, `id="jobs-list"`} {
+			if !strings.Contains(string(body), marker) {
+				t.Fatalf("page %s missing %s", path, marker)
+			}
+		}
+	}
+	rsp, err := http.Get(env.http.URL + "/static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(rsp.Body)
+	rsp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rsp.StatusCode != 200 || !strings.Contains(string(body), "startJobsPoller();") {
+		t.Fatalf("embedded app.js must start the shared jobs poller: status %d", rsp.StatusCode)
+	}
+}
+
 func TestSnapshotAPI(t *testing.T) {
 	env := newTestEnv(t, nil)
 	rsp, data := env.do(t, "GET", "/api/snapshot", "", false)
@@ -669,6 +706,94 @@ func TestJobsAPIAuthAndCSRF(t *testing.T) {
 	rsp2.Body.Close()
 	if rsp2.StatusCode != 403 {
 		t.Fatalf("cross-origin cancel should 403: %d", rsp2.StatusCode)
+	}
+}
+
+// T11: pin the /api/jobs shape the header badge and jobs panel consume —
+// id/kind/status/steps(name,status)/createdAt on every job, list ordered
+// createdAt-desc, running jobs listed, and a cancel reflected in the list as
+// status error with error text "cancelled".
+func TestJobsAPIShapeForUI(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.fd.Exec = wsdfake.ExecBehavior{Stdout: "1.20.0\n"}
+	_, data := env.do(t, "POST", "/api/opencode/apply", `{"all":true}`, false)
+	firstID := data["jobId"].(string)
+	waitForJob(t, env, firstID)
+	_, data = env.do(t, "POST", "/api/opencode/apply", `{"all":true}`, false)
+	secondID := data["jobId"].(string)
+	waitForJob(t, env, secondID)
+
+	rsp, data := env.do(t, "GET", "/api/jobs", "", false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("jobs list: %d %v", rsp.StatusCode, data)
+	}
+	jobs := data["jobs"].([]any)
+	pos := map[string]int{}
+	var prev time.Time
+	for i, j := range jobs {
+		jm := j.(map[string]any)
+		for _, field := range []string{"id", "kind", "status", "createdAt"} {
+			if s, _ := jm[field].(string); s == "" {
+				t.Fatalf("job %d missing %s: %v", i, field, jm)
+			}
+		}
+		created, err := time.Parse(time.RFC3339Nano, jm["createdAt"].(string))
+		if err != nil {
+			t.Fatalf("createdAt not RFC3339: %v", err)
+		}
+		if i > 0 && created.After(prev) {
+			t.Fatalf("jobs not createdAt-desc at %d: %v", i, jobs)
+		}
+		prev = created
+		steps, ok := jm["steps"].([]any)
+		if !ok || len(steps) == 0 {
+			t.Fatalf("job steps missing/empty: %v", jm)
+		}
+		for _, s := range steps {
+			sm := s.(map[string]any)
+			name, _ := sm["name"].(string)
+			status, _ := sm["status"].(string)
+			if name == "" || status == "" {
+				t.Fatalf("step name/status missing: %v", sm)
+			}
+		}
+		pos[jm["id"].(string)] = i
+	}
+	if _, ok := pos[firstID]; !ok {
+		t.Fatalf("first job missing from list: %v", jobs)
+	}
+	if _, ok := pos[secondID]; !ok {
+		t.Fatalf("second job missing from list: %v", jobs)
+	}
+	if pos[secondID] >= pos[firstID] {
+		t.Fatalf("newer job must list first: %v", pos)
+	}
+
+	release := stallFakeDaemon(t, env)
+	_, data = env.do(t, "POST", "/api/opencode/apply", `{"all":true}`, false)
+	runID := data["jobId"].(string)
+	_, data = env.do(t, "GET", "/api/jobs", "", false)
+	jobs = data["jobs"].([]any)
+	lead := jobs[0].(map[string]any)
+	if lead["id"] != runID || lead["status"] != "running" {
+		t.Fatalf("running job must lead the list: %v", lead)
+	}
+	rsp, data = env.do(t, "POST", "/api/jobs/"+runID+"/cancel", "{}", false)
+	if rsp.StatusCode != 200 || data["ok"] != true {
+		t.Fatalf("cancel: %d %v", rsp.StatusCode, data)
+	}
+	release()
+	waitForJob(t, env, runID)
+	_, data = env.do(t, "GET", "/api/jobs", "", false)
+	var cancelled map[string]any
+	for _, j := range data["jobs"].([]any) {
+		jm := j.(map[string]any)
+		if jm["id"] == runID {
+			cancelled = jm
+		}
+	}
+	if cancelled == nil || cancelled["status"] != "error" || cancelled["error"] != "cancelled" {
+		t.Fatalf("cancelled job in list: %v", cancelled)
 	}
 }
 

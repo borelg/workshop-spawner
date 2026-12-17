@@ -31,6 +31,11 @@
   </nav>
   <span class="spacer"></span>
   <span id="conn" class="conn hidden" title="workshopd connection"><span class="conn-dot"></span>workshopd</span>
+  <button id="jobs-badge" class="jobs-badge hidden" type="button" title="View active and recent jobs">
+    <span class="jobs-badge-dot" aria-hidden="true"></span>
+    <span id="jobs-count" aria-live="polite">0</span>
+    <span>running</span>
+  </button>
   <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch to dark theme" title="Switch to dark theme">
     <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
     <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -51,6 +56,15 @@
       <button id="modal-cancel" class="secondary" type="button">Cancel</button>
       <button id="modal-confirm" class="primary" type="button">Confirm</button>
     </div>
+  </div>
+</div>
+<div id="jobs-backdrop" class="modal-backdrop hidden">
+  <div class="modal jobs-modal" role="dialog" aria-modal="true" aria-labelledby="jobs-title">
+    <div class="jobs-head">
+      <h2 id="jobs-title">Jobs</h2>
+      <button id="jobs-close" class="icon-btn" type="button" aria-label="Close jobs panel">×</button>
+    </div>
+    <div id="jobs-list" class="jobs-list"></div>
   </div>
 </div>
 <div id="toasts" class="toasts" aria-live="polite" aria-relevant="additions"></div>
