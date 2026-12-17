@@ -884,56 +884,62 @@ pages.inventory = () => {
     } catch (err) { toast(err.message, "error"); }
     finally { btn.disabled = false; }
   };
-  const bulkBody = () => {
-    if (!selected.size) return { all: true };
+  const bulkScope = () => ({ n: selected.size, keys: new Set(selected) });
+  const bulkBody = (scope) => {
+    if (!scope.n) return { all: true };
     const targets = ((snapshot && snapshot.entries) || [])
-      .filter((e) => selected.has(entryKey(e)))
+      .filter((e) => scope.keys.has(entryKey(e)))
       .map((e) => ({ projectId: e.projectId, name: e.name }));
-    return targets.length ? { targets } : { all: true };
+    return targets.length ? { targets } : null;
   };
-  const runBulk = async (btn, endpoint, modal) => {
+  const runBulk = async (btn, endpoint, modal, scope) => {
     const ok = await openModal(modal);
     if (!ok) return;
+    const body = bulkBody(scope);
+    if (!body) { toast("selection no longer exists", "error"); return; }
     btn.disabled = true;
     try {
-      const { jobId } = await api(endpoint, { method: "POST", body: JSON.stringify(bulkBody()) });
+      const { jobId } = await api(endpoint, { method: "POST", body: JSON.stringify(body) });
       renderJobPanel($("#job-panel"), jobId, load);
     } catch (err) { toast(err.message, "error"); }
     finally { btn.disabled = false; }
   };
   $("#btn-apply-all").onclick = () => {
-    const n = selected.size;
-    const scope = n ? `selected (${n})` : "all";
+    const scope = bulkScope();
+    const n = scope.n;
+    const scopeText = n ? `selected (${n})` : "all";
     return runBulk($("#btn-apply-all"), "/api/opencode/apply", {
       title: n ? `Apply config to ${n} selected workshops` : "Apply config to all workshops",
       message: n
         ? "Mount the central opencode config into the selected workshops with the opencode SDK. Running workshops are briefly stopped and restarted."
         : "Mount the central opencode config into every workshop with the opencode SDK. Running workshops are briefly stopped and restarted.",
-      confirmLabel: `Apply to ${scope}`,
+      confirmLabel: `Apply to ${scopeText}`,
       danger: true,
-    });
+    }, scope);
   };
   $("#btn-upgrade-all").onclick = () => {
-    const n = selected.size;
-    const scope = n ? `selected (${n})` : "all";
+    const scope = bulkScope();
+    const n = scope.n;
+    const scopeText = n ? `selected (${n})` : "all";
     return runBulk($("#btn-upgrade-all"), "/api/opencode/upgrade", {
       title: n ? `Update opencode on ${n} selected workshops` : "Update all opencode",
       message: n
         ? "Upgrade opencode to the latest version in the selected running workshops."
         : "Upgrade opencode to the latest version in every running workshop.",
-      confirmLabel: `Update ${scope}`,
-    });
+      confirmLabel: `Update ${scopeText}`,
+    }, scope);
   };
   $("#btn-squad-all").onclick = () => {
-    const n = selected.size;
-    const scope = n ? `selected (${n})` : "all";
+    const scope = bulkScope();
+    const n = scope.n;
+    const scopeText = n ? `selected (${n})` : "all";
     return runBulk($("#btn-squad-all"), "/api/squad/install", {
       title: n ? `Install coding squad on ${n} selected workshops` : "Install coding squad on all workshops",
       message: n
         ? "Write the squad agents, /squad command and coding skills into the project folder of the selected workshops with the opencode SDK. No workshop is stopped; restart opencode inside each workshop to load the squad."
         : "Write the squad agents, /squad command and coding skills into the project folder of every workshop with the opencode SDK. No workshop is stopped; restart opencode inside each workshop to load the squad.",
-      confirmLabel: `Install on ${scope}`,
-    });
+      confirmLabel: `Install on ${scopeText}`,
+    }, scope);
   };
   load();
 };

@@ -1607,3 +1607,89 @@ func TestBulkTargetsScope(t *testing.T) {
 		t.Fatalf("all-ineligible selection: got %d, want 400", rsp.StatusCode)
 	}
 }
+
+// T12 round-1: membership must be re-checked against a FRESH inventory right
+// before the destructive delete — an orphan that became managed since the
+// cached snapshot must never be deleted (TOCTOU).
+func TestOrphanRemoveRechecksBeforeDelete(t *testing.T) {
+	env := newTestEnv(t, nil)
+	const orphan = "workshop-orphan-1"
+	env.lxd.mu.Lock()
+	env.lxd.orphans[orphan] = "Stopped"
+	env.lxd.mu.Unlock()
+	env.do(t, "POST", "/api/refresh", "{}", false)
+	_, data := env.do(t, "GET", "/api/snapshot", "", false)
+	if orphs := data["orphans"].([]any); len(orphs) != 1 {
+		t.Fatalf("seed: cached snapshot must list the orphan: %v", data["orphans"])
+	}
+	// The instance becomes managed AFTER the cache: a workshop named
+	// "orphan-1" matches "workshop-orphan-1" by suffix. No refresh here —
+	// the handler must re-check on its own.
+	env.fd.Workshops["p1"].Workshops = append(env.fd.Workshops["p1"].Workshops, &wsd.WorkshopInfo{
+		ProjectID: "p1", Name: "orphan-1", Base: "ubuntu@24.04", Status: "Stopped",
+	})
+	rsp, data := env.do(t, "POST", "/api/orphans/"+orphan+"/remove", `{"confirm":"`+orphan+`"}`, false)
+	if rsp.StatusCode != 404 && rsp.StatusCode != 409 {
+		t.Fatalf("orphan became managed: got %d, want 404/409: %v", rsp.StatusCode, data)
+	}
+	env.lxd.mu.Lock()
+	nDeleted := len(env.lxd.deleted)
+	_, still := env.lxd.orphans[orphan]
+	env.lxd.mu.Unlock()
+	if nDeleted != 0 || !still {
+		t.Fatalf("now-managed instance must not be deleted: deleted=%d still=%v", nDeleted, still)
+	}
+	// The handler's own refresh must have updated the cached snapshot.
+	_, data = env.do(t, "GET", "/api/snapshot", "", false)
+	if orphs := data["orphans"].([]any); len(orphs) != 0 {
+		t.Fatalf("handler must refresh before deciding: %v", data["orphans"])
+	}
+}
+
+// T12 round-1: duplicate targets collapse to a single action per workshop.
+func TestBulkTargetsDedupe(t *testing.T) {
+	env := newTestEnv(t, nil)
+	env.fd.Exec = wsdfake.ExecBehavior{Stdout: "1.20.0\n"}
+	if err := os.MkdirAll(filepath.Join(env.cfg.Home, "proj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dup := `{"targets":[{"projectId":"p1","name":"dev"},{"projectId":"p1","name":"dev"},{"projectId":"p1","name":"dev"}]}`
+
+	base := changeKindCounts(env.fd)
+	rsp, data := env.do(t, "POST", "/api/opencode/apply", dup, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("apply dup: %d %v", rsp.StatusCode, data)
+	}
+	job := waitForJob(t, env, data["jobId"].(string))
+	if job["status"] != "done" || len(job["steps"].([]any)) != 1 {
+		t.Fatalf("apply dup must act once: %v", job)
+	}
+	after := changeKindCounts(env.fd)
+	if after["remount"]-base["remount"] != 1 || after["stop"]-base["stop"] != 1 || after["start"]-base["start"] != 1 {
+		t.Fatalf("apply dup side effects: remount %d stop %d start %d",
+			after["remount"]-base["remount"], after["stop"]-base["stop"], after["start"]-base["start"])
+	}
+
+	base = changeKindCounts(env.fd)
+	rsp, data = env.do(t, "POST", "/api/opencode/upgrade", dup, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("upgrade dup: %d %v", rsp.StatusCode, data)
+	}
+	job = waitForJob(t, env, data["jobId"].(string))
+	if job["status"] != "done" || len(job["steps"].([]any)) != 1 {
+		t.Fatalf("upgrade dup must act once: %v", job)
+	}
+	after = changeKindCounts(env.fd)
+	if after["exec"]-base["exec"] != 2 { // one target x (upgrade + installed-version)
+		t.Fatalf("upgrade dup execs: delta=%d, want 2", after["exec"]-base["exec"])
+	}
+
+	rsp, data = env.do(t, "POST", "/api/squad/install", dup, false)
+	if rsp.StatusCode != 200 {
+		t.Fatalf("squad dup: %d %v", rsp.StatusCode, data)
+	}
+	job = waitForJob(t, env, data["jobId"].(string))
+	if job["status"] != "done" || len(job["steps"].([]any)) != 1 {
+		t.Fatalf("squad dup must act once: %v", job)
+	}
+}

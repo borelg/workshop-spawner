@@ -126,7 +126,7 @@ func (l *LXD) do(ctx context.Context, method, path string, body any, out any) er
 
 func (l *LXD) GetInstance(ctx context.Context, name string) (*LXDInstance, error) {
 	var inst LXDInstance
-	if err := l.get(ctx, "/1.0/instances/"+name, &inst); err != nil {
+	if err := l.get(ctx, "/1.0/instances/"+url.PathEscape(name), &inst); err != nil {
 		return nil, err
 	}
 	return &inst, nil
@@ -137,7 +137,7 @@ func (l *LXD) DeleteInstance(ctx context.Context, name string) error {
 }
 
 func (l *LXD) PatchDevices(ctx context.Context, name string, devices map[string]any) error {
-	return l.do(ctx, "PATCH", "/1.0/instances/"+name, map[string]any{"devices": devices}, nil)
+	return l.do(ctx, "PATCH", "/1.0/instances/"+url.PathEscape(name), map[string]any{"devices": devices}, nil)
 }
 
 func (l *LXD) Instances(ctx context.Context) ([]LXDInstance, error) {
@@ -172,7 +172,7 @@ func (l *LXD) Stats(ctx context.Context, inst LXDInstance) LXDStats {
 		return stats
 	}
 	var state lxdState
-	if err := l.get(ctx, "/1.0/instances/"+inst.Name+"/state", &state); err != nil {
+	if err := l.get(ctx, "/1.0/instances/"+url.PathEscape(inst.Name)+"/state", &state); err != nil {
 		return stats
 	}
 	stats.MemUsage = state.Memory.Usage

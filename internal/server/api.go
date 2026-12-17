@@ -22,7 +22,13 @@ type bulkTarget struct {
 
 func (s *Server) resolveTargets(targets []bulkTarget) ([]inventory.Entry, error) {
 	entries := make([]inventory.Entry, 0, len(targets))
+	seen := make(map[string]bool, len(targets))
 	for _, t := range targets {
+		key := t.ProjectID + "/" + t.Name
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		e, ok := s.findEntry(t.ProjectID, t.Name)
 		if !ok {
 			return nil, errNotFound

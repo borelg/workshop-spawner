@@ -104,16 +104,25 @@ test("bulk: labels and request body reflect selection scope (selected (n) vs all
   }
   assert.ok(labels.includes("el.textContent = n ? sel : all;"), "labels written via textContent");
   const page = inv();
-  const body = page.slice(page.indexOf("const bulkBody = () => {"));
+  assert.match(page, /const bulkScope = \(\) => \(\{ n: selected\.size, keys: new Set\(selected\) \}\);/,
+    "scope (count + key snapshot) must be captured at click");
+  const body = page.slice(page.indexOf("const bulkBody = (scope) => {"));
   const fn = body.slice(0, body.indexOf("\n  };"));
-  assert.match(fn, /if \(!selected\.size\) return \{ all: true \};/);
+  assert.match(fn, /if \(!scope\.n\) return \{ all: true \};/);
   assert.match(fn, /\(\(snapshot && snapshot\.entries\) \|\| \[\]\)/, "bulk body must survive a click before the first load");
-  assert.match(fn, /\.filter\(\(e\) => selected\.has\(entryKey\(e\)\)\)/);
+  assert.match(fn, /\.filter\(\(e\) => scope\.keys\.has\(entryKey\(e\)\)\)/);
   assert.match(fn, /\.map\(\(e\) => \(\{ projectId: e\.projectId, name: e\.name \}\)\)/);
+  assert.match(fn, /return targets\.length \? \{ targets \} : null;/,
+    "empty resolution of a non-empty selection must abort, never escalate to all");
+  const run = page.slice(page.indexOf("const runBulk = async (btn, endpoint, modal, scope) => {"));
+  const runFn = run.slice(0, run.indexOf("\n  };"));
+  assert.match(runFn, /const body = bulkBody\(scope\);/);
+  assert.match(runFn, /if \(!body\) \{ toast\("selection no longer exists", "error"\); return; \}/);
+  assert.equal(page.split("const scope = bulkScope();").length - 1, 3, "every bulk handler captures scope at click");
   for (const id of ["#btn-apply-all", "#btn-upgrade-all", "#btn-squad-all"]) {
     assert.ok(page.includes(`$(id).onclick`) || page.includes(`$("${id}").onclick`), `handler for ${id}`);
   }
-  assert.equal(page.split("JSON.stringify(bulkBody())").length - 1, 1, "one shared bulk body builder");
+  assert.equal(page.split("JSON.stringify(body)").length - 1, 1, "one shared bulk body builder");
   assert.ok(INV.includes('id="btn-squad-all"'), "inventory toolbar carries the squad bulk button");
   assert.match(page, /updateBulkLabels\(selected\);/);
 });

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -102,6 +103,61 @@ func TestLXDDeleteInstance(t *testing.T) {
 	err = lxd.DeleteInstance(context.Background(), "gone")
 	if err == nil || !strings.Contains(err.Error(), "Instance not found") {
 		t.Fatalf("LXD error must surface, got %v", err)
+	}
+}
+
+func TestLXDNameEscaping(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "lxd.socket")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var paths []string
+	// Raw handler (no ServeMux) so dot-segments are not cleaned server-side:
+	// the exact request path the client sends is what gets recorded.
+	h := func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.EscapedPath())
+		mu.Unlock()
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/state"):
+			json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status_code": 200, "metadata": map[string]any{
+				"cpu": map[string]any{"usage": 0}, "memory": map[string]any{"usage": 0, "total": 0}, "disk": map[string]any{},
+			}})
+		case r.Method == "PATCH":
+			json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status_code": 200})
+		default:
+			json.NewEncoder(w).Encode(map[string]any{"type": "sync", "status_code": 200, "metadata": map[string]any{"name": "../other", "status": "Stopped"}})
+		}
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(h)}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close(); ln.Close() })
+
+	lxd := NewLXD(socket, "")
+	ctx := context.Background()
+	if _, err := lxd.GetInstance(ctx, "../other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := lxd.PatchDevices(ctx, "../other", map[string]any{"spawner-x": nil}); err != nil {
+		t.Fatal(err)
+	}
+	lxd.Stats(ctx, LXDInstance{Name: "../other", Status: "Running"})
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		"/1.0/instances/..%2Fother",
+		"/1.0/instances/..%2Fother",
+		"/1.0/instances/..%2Fother/state",
+	}
+	if len(paths) != len(want) {
+		t.Fatalf("requests: got %v, want %v", paths, want)
+	}
+	for i := range want {
+		if paths[i] != want[i] {
+			t.Fatalf("request %d: got %q, want escaped %q", i, paths[i], want[i])
+		}
 	}
 }
 
