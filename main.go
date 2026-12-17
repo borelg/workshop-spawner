@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -48,12 +49,30 @@ func main() {
 		if err := wsdproxy.Run(os.Args[2], os.Args[3]); err != nil {
 			log.Fatal(err)
 		}
+	case "validate":
+		if err := runValidate(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "version":
 		fmt.Println("workshop-spawner " + version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: workshop-spawner [serve|list|probe|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: workshop-spawner [serve|list|probe|validate|version]\n")
 		os.Exit(1)
 	}
+}
+
+func runValidate(args []string) error {
+	for _, arg := range args {
+		key, value, ok := strings.Cut(arg, "=")
+		if !ok {
+			return fmt.Errorf("usage: workshop-spawner validate key=value ...")
+		}
+		if err := config.ValidateValue(key, value); err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+	}
+	return nil
 }
 
 func build(cfg config.Config) (*wsd.Client, *inventory.Aggregator, *oc.Manager, func()) {

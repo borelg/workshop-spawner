@@ -3,6 +3,7 @@ package terminal
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -168,7 +169,49 @@ func TestLaunchNoTerminal(t *testing.T) {
 func TestXtermArgsQuoting(t *testing.T) {
 	args := xtermArgs("/home/u/my project", "workshop shell; exec bash")
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, `"/home/u/my project"`) {
-		t.Fatalf("path not quoted: %v", args)
+	if !strings.Contains(joined, `'/home/u/my project'`) {
+		t.Fatalf("path not shell-quoted: %v", args)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"abc", "'abc'"},
+		{"/home/u/my project", "'/home/u/my project'"},
+		{"a'b", `'a'\''b'`},
+		{"x$(touch marker)", "'x$(touch marker)'"},
+		{"x`touch marker`", "'x`touch marker`'"},
+		{`a"b\c`, `'a"b\c'`},
+	}
+	for _, tc := range cases {
+		if got := shellQuote(tc.in); got != tc.want {
+			t.Errorf("shellQuote(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestXtermArgsHostileDirDoesNotExecute(t *testing.T) {
+	for _, name := range []string{"x$(touch marker)", "x`touch marker`"} {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			dir := filepath.Join(parent, name)
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			args := xtermArgs(dir, "true")
+			if !strings.Contains(args[3], "'"+dir+"'") {
+				t.Fatalf("dir not present as single-quoted literal: %v", args)
+			}
+			cmd := exec.Command("bash", "-c", args[3])
+			cmd.Dir = parent
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("generated command failed: %v: %s", err, out)
+			}
+			for _, probe := range []string{filepath.Join(parent, "marker"), filepath.Join(dir, "marker")} {
+				if _, err := os.Stat(probe); err == nil {
+					t.Fatalf("folder name executed as shell code: %s exists", probe)
+				}
+			}
+		})
 	}
 }

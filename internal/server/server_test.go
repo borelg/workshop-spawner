@@ -834,6 +834,87 @@ func TestSettingsAPI(t *testing.T) {
 	}
 }
 
+func fakeSnapctl(t *testing.T) string {
+	t.Helper()
+	binDir := t.TempDir()
+	log := filepath.Join(t.TempDir(), "snapctl.log")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + log + "\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "snapctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SNAP_INSTANCE_NAME", "workshop-spawner")
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	return log
+}
+
+func snapctlCalls(t *testing.T, log string) []string {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line != "" {
+			calls = append(calls, line)
+		}
+	}
+	return calls
+}
+
+func TestPutSettingsRejectsRootUser(t *testing.T) {
+	log := fakeSnapctl(t)
+	env := newTestEnv(t, nil)
+	rsp, data := env.do(t, "PUT", "/api/settings", `{"user":"root"}`, false)
+	if rsp.StatusCode != 400 {
+		t.Fatalf("user=root: got %d, want 400: %v", rsp.StatusCode, data)
+	}
+	errs, ok := data["errors"].(map[string]any)
+	if !ok || errs["user"] == nil || errs["user"] == "" {
+		t.Fatalf("expected per-key error for user: %v", data)
+	}
+	if calls := snapctlCalls(t, log); len(calls) != 0 {
+		t.Fatalf("invalid setting was applied: %v", calls)
+	}
+}
+
+func TestPutSettingsAtomicAcrossKeys(t *testing.T) {
+	log := fakeSnapctl(t)
+	env := newTestEnv(t, nil)
+	body := `{"git-enabled":"false","refresh-interval":"10s","spawn-root":"/"}`
+	rsp, data := env.do(t, "PUT", "/api/settings", body, false)
+	if rsp.StatusCode != 400 {
+		t.Fatalf("bad spawn-root: got %d, want 400: %v", rsp.StatusCode, data)
+	}
+	errs, ok := data["errors"].(map[string]any)
+	if !ok || errs["spawn-root"] == nil || errs["spawn-root"] == "" {
+		t.Fatalf("expected per-key error for spawn-root: %v", data)
+	}
+	if errs["git-enabled"] != nil {
+		t.Fatalf("valid key reported as invalid: %v", data)
+	}
+	if calls := snapctlCalls(t, log); len(calls) != 0 {
+		t.Fatalf("keys applied despite validation failure (partial apply): %v", calls)
+	}
+}
+
+func TestPutSettingsValidKeysApplied(t *testing.T) {
+	log := fakeSnapctl(t)
+	env := newTestEnv(t, nil)
+	rsp, data := env.do(t, "PUT", "/api/settings", `{"git-enabled":"false","refresh-interval":"10s"}`, false)
+	if rsp.StatusCode != 200 || data["ok"] != true {
+		t.Fatalf("valid settings: %d %v", rsp.StatusCode, data)
+	}
+	calls := snapctlCalls(t, log)
+	joined := strings.Join(calls, "\n")
+	if !strings.Contains(joined, "set git-enabled=false") || !strings.Contains(joined, "set refresh-interval=10s") {
+		t.Fatalf("expected both keys applied, got: %v", calls)
+	}
+}
+
 func TestHostHeaderRejected(t *testing.T) {
 	env := newTestEnv(t, func(c *config.Config) { c.AuthToken = "secret" })
 	hosts := []string{

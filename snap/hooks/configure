@@ -1,15 +1,11 @@
 #!/bin/sh
 set -eu
 
-port="$(snapctl get port)"
-if [ -n "$port" ]; then
-    case "$port" in
-        *[!0-9]*) echo "port must be an integer" >&2; exit 1 ;;
-    esac
-    if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
-        echo "port must be between 1 and 65535" >&2
-        exit 1
+for key in port user workshop-socket lxd-socket lxd-project refresh-interval auth-token opencode-config-dir spawn-root git-enabled lxd-enabled npm-registry; do
+    value="$(snapctl get "$key")"
+    if [ -n "$value" ]; then
+        "$SNAP/bin/workshop-spawner" validate "$key=$value"
     fi
-fi
+done
 
 exit 0

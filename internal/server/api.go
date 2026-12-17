@@ -515,11 +515,22 @@ func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
 		"refresh-interval": true, "git-enabled": true, "lxd-enabled": true,
 		"auth-token": true, "opencode-config-dir": true, "spawn-root": true, "user": true,
 	}
-	for key, value := range body {
+	for key := range body {
 		if !allowed[key] {
 			writeError(w, http.StatusBadRequest, "setting not editable here: "+key)
 			return
 		}
+	}
+	if err := config.ValidateSettings(body); err != nil {
+		errs, ok := err.(config.SettingsErrors)
+		if !ok {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid settings", "errors": errs})
+		return
+	}
+	for key, value := range body {
 		if err := config.Set(key, value); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return

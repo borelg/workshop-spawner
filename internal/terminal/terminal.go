@@ -32,8 +32,12 @@ var terminals = []terminalDef{
 	{"xterm", xtermArgs},
 }
 
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func xtermArgs(dir, cmd string) []string {
-	return []string{"-e", "bash", "-lc", fmt.Sprintf("cd %q && %s", dir, cmd)}
+	return []string{"-e", "bash", "-lc", fmt.Sprintf("cd %s && %s", shellQuote(dir), cmd)}
 }
 
 func FindSession(uid int) ([]string, error) {

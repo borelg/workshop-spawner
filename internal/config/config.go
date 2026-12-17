@@ -2,10 +2,12 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -113,18 +115,16 @@ func Load() (Config, error) {
 	cfg.LXDEnabled = lookupBool("lxd-enabled", "WS_LXD_ENABLED", true)
 
 	if v := lookup("port", "WS_PORT", strconv.Itoa(cfg.Port)); v != "" {
-		p, err := strconv.Atoi(v)
-		if err != nil || p < 1 || p > 65535 {
-			return cfg, fmt.Errorf("invalid port %q", v)
+		if err := ValidateValue("port", v); err != nil {
+			return cfg, err
 		}
-		cfg.Port = p
+		cfg.Port, _ = strconv.Atoi(v)
 	}
 	if v := lookup("refresh-interval", "WS_REFRESH_INTERVAL", ""); v != "" {
-		d, err := time.ParseDuration(v)
-		if err != nil || d < time.Second {
-			return cfg, fmt.Errorf("invalid refresh-interval %q (minimum 1s)", v)
+		if err := ValidateValue("refresh-interval", v); err != nil {
+			return cfg, err
 		}
-		cfg.RefreshInterval = d
+		cfg.RefreshInterval, _ = time.ParseDuration(v)
 	}
 
 	if cfg.User == "" {
@@ -158,6 +158,100 @@ func Load() (Config, error) {
 		cfg.SpawnRoot = cfg.Home
 	}
 	return cfg, nil
+}
+
+// ValidateValue checks one settings key/value pair. Root-path settings
+// (spawn-root, opencode-config-dir) fail closed: the path must exist and
+// resolve without traversing any symlink, so an unresolvable or symlinked
+// path is rejected rather than accepted on faith.
+func ValidateValue(key, value string) error {
+	switch key {
+	case "user":
+		u, err := user.Lookup(value)
+		if err != nil {
+			return fmt.Errorf("user %q does not exist", value)
+		}
+		if u.Uid == "0" {
+			return fmt.Errorf("user must not be root")
+		}
+	case "port":
+		p, err := strconv.Atoi(value)
+		if err != nil || p < 1 || p > 65535 {
+			return fmt.Errorf("port must be an integer between 1 and 65535")
+		}
+	case "refresh-interval":
+		d, err := time.ParseDuration(value)
+		if err != nil || d < 2*time.Second {
+			return fmt.Errorf("refresh-interval must be a duration of at least 2s")
+		}
+	case "spawn-root", "opencode-config-dir":
+		if !filepath.IsAbs(value) {
+			return fmt.Errorf("%s must be an absolute path", key)
+		}
+		clean := filepath.Clean(value)
+		if clean == "/" {
+			return fmt.Errorf("%s must not be /", key)
+		}
+		resolved, err := filepath.EvalSymlinks(clean)
+		if err != nil {
+			return fmt.Errorf("%s cannot be resolved: %w", key, err)
+		}
+		if !filepath.IsAbs(resolved) || resolved == "/" || resolved != clean {
+			return fmt.Errorf("%s must not traverse symlinks", key)
+		}
+	case "workshop-socket", "lxd-socket":
+		if !filepath.IsAbs(value) {
+			return fmt.Errorf("%s must be an absolute path", key)
+		}
+	case "lxd-project":
+		if value == "" {
+			return fmt.Errorf("lxd-project must not be empty")
+		}
+	case "git-enabled", "lxd-enabled":
+		if _, err := strconv.ParseBool(value); err != nil {
+			return fmt.Errorf("%s must be a boolean", key)
+		}
+	case "npm-registry":
+		u, err := url.Parse(value)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			return fmt.Errorf("npm-registry must be an http or https URL")
+		}
+	case "auth-token":
+	default:
+		return fmt.Errorf("unknown setting %q", key)
+	}
+	return nil
+}
+
+// SettingsErrors maps each invalid settings key to its validation error.
+type SettingsErrors map[string]string
+
+func (e SettingsErrors) Error() string {
+	keys := make([]string, 0, len(e))
+	for k := range e {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+": "+e[k])
+	}
+	return strings.Join(parts, "; ")
+}
+
+// ValidateSettings validates every key before any is applied; it returns
+// SettingsErrors listing all invalid keys, or nil when all are valid.
+func ValidateSettings(vals map[string]string) error {
+	errs := SettingsErrors{}
+	for k, v := range vals {
+		if err := ValidateValue(k, v); err != nil {
+			errs[k] = err.Error()
+		}
+	}
+	if len(errs) > 0 {
+		return errs
+	}
+	return nil
 }
 
 func Set(key, value string) error {
