@@ -8,7 +8,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
 function focusKey(el) {
   if (el.id) return "#" + CSS.escape(el.id);
   for (const attr of ["data-action", "data-terminal", "data-copy", "data-add", "data-rm",
-    "data-chan", "data-attach", "data-detach", "data-safe"]) {
+    "data-chan", "data-attach", "data-detach", "data-safe", "data-cancel-job"]) {
     if (el.hasAttribute(attr)) return `[${attr}="${CSS.escape(el.getAttribute(attr))}"]`;
   }
   if (el.tagName === "A" && el.getAttribute("href")) return `a[href="${CSS.escape(el.getAttribute("href"))}"]`;

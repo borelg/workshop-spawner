@@ -649,3 +649,66 @@ test("esc static: every API-derived interpolation in jobCardHTML passes esc(); r
   assert.ok(!render.includes("${"), "panel wrapper interpolates no job data");
   assert.ok(!render.includes(".innerHTML"), "panel writes go through setHTML only");
 });
+
+// ---------------------------------------------------------------------------
+// Round 1: Cancel-button focus survives relTime-driven list rewrites
+// ---------------------------------------------------------------------------
+
+test("focus VM: focused Cancel button keeps focus across a relTime tick (focusKey covers data-cancel-job)", () => {
+  const h = makeHarness();
+  // The base harness never exercises focus restore (contains() is false), so
+  // load the REAL focusKey slice plus a minimal CSS.escape shim here.
+  vm.runInContext('var CSS = { escape: (s) => String(s).replace(/["\\\\]/g, "\\\\$&") };', h.sandbox);
+  vm.runInContext(slice("function focusKey(el) {", "function setHTML(el, html) {"), h.sandbox, { filename: "app.js[focusKey]" });
+
+  const id = runningJob().id;
+  h.api.jobsData = [runningJob()];
+  h.api.openJobsPanel();
+  assert.equal(h.listWrites().length, 1);
+  assert.ok(h.list.innerHTML.includes(`data-cancel-job="${id}"`), "fixture renders a Cancel button");
+
+  // The Cancel button as it exists in the rendered DOM: no id, only the
+  // data-cancel-job attribute (exactly what jobCardHTML emits).
+  const btn = new h.FakeEl("", "BUTTON");
+  btn.dataset.cancelJob = id;
+  btn.hasAttribute = (a) => a === "data-cancel-job";
+  btn.getAttribute = (a) => (a === "data-cancel-job" ? id : null);
+  btn.focus();
+  assert.equal(h.doc.activeElement, btn);
+  h.list.contains = (el) => el === btn;
+
+  // Real-DOM semantics: replacing innerHTML destroys the focused node, so
+  // focus drops to body unless setHTML restores it onto the rebuilt button.
+  Object.defineProperty(h.list, "innerHTML", {
+    configurable: true,
+    get() { return this._html; },
+    set(v) {
+      h.writes.push({ el: this, kind: "html", value: v });
+      this._html = v;
+      if (h.doc.activeElement === btn) { btn.isConnected = false; h.doc.activeElement = h.doc.body; }
+    },
+  });
+  // Resolve selectors against the NEW markup and return the rebuilt button.
+  h.list.querySelector = (sel) => {
+    const m = /^\[data-cancel-job="(.*)"\]$/.exec(sel);
+    if (!m) return null;
+    for (const mm of h.list.innerHTML.matchAll(/data-cancel-job="([^"]*)"/g)) {
+      if (mm[1] === m[1]) {
+        const nb = new h.FakeEl("", "BUTTON");
+        nb.dataset.cancelJob = mm[1];
+        return nb;
+      }
+    }
+    return null;
+  };
+
+  // A poll tick: identical job data, but time advanced so relTime() output
+  // changes ("30 seconds ago" -> "2 minutes ago") and the list is rewritten.
+  vm.runInContext(`Date.now = () => ${FROZEN_NOW + 61000};`, h.sandbox);
+  h.api.renderJobsPanel();
+  assert.equal(h.listWrites().length, 2, "relTime change must actually rewrite the list");
+  assert.notEqual(h.doc.activeElement, h.doc.body, "focus must not drop to body");
+  assert.notEqual(h.doc.activeElement, btn, "old node is destroyed; focus must move to the rebuilt button");
+  assert.equal(h.doc.activeElement.dataset.cancelJob, id, "rebuilt button carries the same data-cancel-job value");
+  assert.equal(h.doc.activeElement.focusCalls.at(-1).preventScroll, true, "restore uses preventScroll");
+});
