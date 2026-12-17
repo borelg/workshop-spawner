@@ -15,6 +15,8 @@ import (
 )
 
 func (c *Client) dialWS(ctx context.Context, path string) (*wsx.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout())
+	defer cancel()
 	var d net.Dialer
 	var raw net.Conn
 	var err error

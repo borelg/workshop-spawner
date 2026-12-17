@@ -98,6 +98,9 @@ type Aggregator struct {
 	mu       sync.RWMutex
 	interval time.Duration
 	snap     Snapshot
+
+	flightMu sync.Mutex
+	flight   chan struct{}
 }
 
 func New(client *wsd.Client, git *enrich.Git, lxd *enrich.LXD, oc OCAnnotator, gitEnabled, lxdEnabled bool) *Aggregator {
@@ -130,7 +133,31 @@ func (a *Aggregator) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
+// Refresh coalesces concurrent callers (ticker + POST /api/refresh) into a
+// single run; late callers wait for the in-flight run's snapshot.
 func (a *Aggregator) Refresh(ctx context.Context) {
+	a.flightMu.Lock()
+	if done := a.flight; done != nil {
+		a.flightMu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		return
+	}
+	done := make(chan struct{})
+	a.flight = done
+	a.flightMu.Unlock()
+
+	a.refresh(ctx)
+
+	a.flightMu.Lock()
+	a.flight = nil
+	a.flightMu.Unlock()
+	close(done)
+}
+
+func (a *Aggregator) refresh(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	snap := Snapshot{TakenAt: time.Now(), Entries: []Entry{}, Orphans: []Orphan{}}
@@ -227,6 +254,12 @@ func (a *Aggregator) Refresh(ctx context.Context) {
 	}
 
 	matched := make(map[string]bool)
+	taken := make([]bool, len(entries))
+	type statFetch struct {
+		entry int
+		inst  enrich.LXDInstance
+	}
+	var fetches []statFetch
 	if len(instances) > 0 {
 		for i := range entries {
 			e := &entries[i]
@@ -238,30 +271,30 @@ func (a *Aggregator) Refresh(ctx context.Context) {
 				if matched[inst.Name] || inst.Name != want {
 					continue
 				}
-				stats := a.lxd.Stats(ctx, inst)
-				e.Stats = &stats
+				fetches = append(fetches, statFetch{i, inst})
 				matched[inst.Name] = true
+				taken[i] = true
 				break
 			}
 		}
 		for i := range entries {
 			e := &entries[i]
-			if e.Stats != nil {
+			if taken[i] {
 				continue
 			}
 			for _, inst := range instances {
 				if matched[inst.Name] || !enrich.NameMatch(inst, e.Name) {
 					continue
 				}
-				stats := a.lxd.Stats(ctx, inst)
-				e.Stats = &stats
+				fetches = append(fetches, statFetch{i, inst})
 				matched[inst.Name] = true
+				taken[i] = true
 				break
 			}
 		}
 		for i := range entries {
 			e := &entries[i]
-			if e.Stats != nil || e.LockID == "" {
+			if taken[i] || e.LockID == "" {
 				continue
 			}
 			var candidates []enrich.LXDInstance
@@ -271,10 +304,28 @@ func (a *Aggregator) Refresh(ctx context.Context) {
 				}
 			}
 			if len(candidates) == 1 {
-				stats := a.lxd.Stats(ctx, candidates[0])
-				e.Stats = &stats
+				fetches = append(fetches, statFetch{i, candidates[0]})
 				matched[candidates[0].Name] = true
+				taken[i] = true
 			}
+		}
+	}
+	if len(fetches) > 0 {
+		results := make([]enrich.LXDStats, len(fetches))
+		sem := make(chan struct{}, 8)
+		var swg sync.WaitGroup
+		for j, f := range fetches {
+			swg.Add(1)
+			go func(j int, inst enrich.LXDInstance) {
+				defer swg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				results[j] = a.lxd.Stats(ctx, inst)
+			}(j, f.inst)
+		}
+		swg.Wait()
+		for j, f := range fetches {
+			entries[f.entry].Stats = &results[j]
 		}
 	}
 

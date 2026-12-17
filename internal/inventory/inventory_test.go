@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -278,6 +279,115 @@ func TestExactMatchWinsOverPrefixAmbiguity(t *testing.T) {
 		if e.Stats == nil {
 			t.Fatalf("entry %s has no stats", e.Name)
 		}
+	}
+}
+
+func TestRefreshSingleFlight(t *testing.T) {
+	agg, fd, _ := setup(t)
+	fd.Delay = 150 * time.Millisecond
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		agg.Refresh(context.Background())
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for fd.RequestCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if fd.RequestCount() == 0 {
+		t.Fatal("first refresh never reached workshopd")
+	}
+	agg.Refresh(context.Background())
+	<-done
+	if n := fd.ProjectFetchCount(); n != 1 {
+		t.Fatalf("concurrent refreshes must share one run: %d project fetches", n)
+	}
+	if len(agg.Snapshot().Entries) != 3 {
+		t.Fatalf("entries: %d", len(agg.Snapshot().Entries))
+	}
+}
+
+func TestLXDStatsFetchedInParallel(t *testing.T) {
+	c, fd := wsdfake.New(t)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, ".workshop.lock"), []byte("L1\n"), 0o644)
+	fd.Projects = []wsd.Project{{ID: "p1", Path: dir}}
+	names := []string{"dev", "tools", "build", "test"}
+	var wis []*wsd.WorkshopInfo
+	for _, n := range names {
+		wis = append(wis, &wsd.WorkshopInfo{ProjectID: "p1", Name: n, Status: "Running"})
+	}
+	fd.Workshops["p1"] = &wsd.Workshops{Workshops: wis}
+
+	socket := filepath.Join(t.TempDir(), "lxd.socket")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var insts []enrich.LXDInstance
+	for _, n := range names {
+		insts = append(insts, enrich.LXDInstance{Name: n + "-L1", Status: "Running", LastUsedAt: time.Now()})
+	}
+	var mu sync.Mutex
+	inFlight, maxInFlight := 0, 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/1.0/instances", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"type": "sync", "status_code": 200, "metadata": insts,
+		})
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/1.0/instances/"), "/state")
+		mem := 0
+		for i, n := range names {
+			if n+"-L1" == name {
+				mem = 1000 + i
+			}
+		}
+		mu.Lock()
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
+		mu.Unlock()
+		time.Sleep(80 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		json.NewEncoder(w).Encode(map[string]any{
+			"type": "sync", "status_code": 200,
+			"metadata": map[string]any{
+				"cpu":    map[string]any{"usage": 0},
+				"memory": map[string]any{"usage": mem, "total": 8192},
+				"disk":   map[string]any{},
+			},
+		})
+	})
+	srv := &http.Server{Handler: mux}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close(); ln.Close() })
+
+	agg := inventory.New(c, nil, enrich.NewLXD(socket, "workshop.tester"), nil, false, true)
+	agg.Refresh(context.Background())
+	snap := agg.Snapshot()
+	if snap.LXDError != "" {
+		t.Fatalf("lxd error: %s", snap.LXDError)
+	}
+	byName := map[string]inventory.Entry{}
+	for _, e := range snap.Entries {
+		byName[e.Name] = e
+	}
+	for i, n := range names {
+		e := byName[n]
+		if e.Stats == nil || e.Stats.MemUsage != uint64(1000+i) {
+			t.Fatalf("entry %s stats: %+v", n, e.Stats)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if maxInFlight < 2 {
+		t.Fatalf("LXD state fetches ran serially (max concurrency %d)", maxInFlight)
 	}
 }
 

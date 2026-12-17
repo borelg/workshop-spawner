@@ -21,9 +21,18 @@ func (c *Client) WaitChange(ctx context.Context, id string, timeout time.Duratio
 	query := url.Values{}
 	if timeout > 0 {
 		query.Set("timeout", timeout.String())
+		bound := c.requestTimeout()
+		if timeout+5*time.Second > bound {
+			bound = timeout + 5*time.Second
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, bound)
+		defer cancel()
 	}
+	// timeout == 0 is an intentional long-poll (launch/stop can take
+	// minutes); it stays bounded only by the caller's cancellable ctx.
 	var chg Change
-	if err := c.doSync(ctx, "GET", "/v1/changes/"+id+"/wait", query, nil, &chg); err != nil {
+	if err := c.doSyncCtx(ctx, "GET", "/v1/changes/"+id+"/wait", query, nil, &chg); err != nil {
 		return nil, err
 	}
 	return &chg, nil

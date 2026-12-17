@@ -218,12 +218,19 @@ func (s *Server) findEntry(pid, name string) (inventory.Entry, bool) {
 	return inventory.Entry{}, false
 }
 
-func (s *Server) ListenAndServe(ctx context.Context) error {
-	srv := &http.Server{
+func (s *Server) httpServer() *http.Server {
+	return &http.Server{
 		Addr:              s.Cfg.ListenAddr(),
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
+}
+
+func (s *Server) ListenAndServe(ctx context.Context) error {
+	srv := s.httpServer()
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	log.Printf("Workshop Spawner listening on http://%s", srv.Addr)

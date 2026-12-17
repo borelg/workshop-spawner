@@ -104,6 +104,11 @@ func (g *Git) Info(ctx context.Context, path string) GitInfo {
 	}
 	g.mu.Unlock()
 
+	// Cap the whole badge (three sequential runs) so one slow repo cannot
+	// stretch enrichment to ~18s; per-run 5s bounds still apply inside.
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
 	info := GitInfo{}
 	branch, err := g.run(ctx, path, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {

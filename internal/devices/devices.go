@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -39,12 +40,46 @@ func ParseUdevProps(out string) map[string]string {
 	return props
 }
 
-func Scan(ctx context.Context) []Serial {
+const scanTTL = 10 * time.Second
+
+var (
+	scanMu    sync.Mutex
+	scanAt    time.Time
+	scanCache []Serial
+	scanOK    bool
+)
+
+// serialPaths and udevadmInfo are seams so tests can count udevadm execs
+// without real device nodes.
+var serialPaths = func() []string {
 	var paths []string
 	for _, pattern := range []string{"/dev/ttyUSB*", "/dev/ttyACM*"} {
 		matches, _ := filepath.Glob(pattern)
 		paths = append(paths, matches...)
 	}
+	return paths
+}
+
+var udevadmInfo = func(ctx context.Context, path string) ([]byte, error) {
+	ctx2, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx2, "udevadm", "info", "-q", "property", "-n", path).Output()
+}
+
+func Scan(ctx context.Context) []Serial {
+	scanMu.Lock()
+	defer scanMu.Unlock()
+	if scanOK && time.Since(scanAt) < scanTTL {
+		return scanCache
+	}
+	scanCache = scanDevices(ctx)
+	scanAt = time.Now()
+	scanOK = true
+	return scanCache
+}
+
+func scanDevices(ctx context.Context) []Serial {
+	paths := serialPaths()
 	byID := make(map[string]string)
 	if links, err := os.ReadDir("/dev/serial/by-id"); err == nil {
 		for _, l := range links {
@@ -66,9 +101,7 @@ func Scan(ctx context.Context) []Serial {
 		}
 		major, minor := MajorMinor(uint64(st.Rdev))
 		s := Serial{Path: p, ByID: byID[p], Major: major, Minor: minor}
-		ctx2, cancel := context.WithTimeout(ctx, 5*time.Second)
-		out, err := exec.CommandContext(ctx2, "udevadm", "info", "-q", "property", "-n", p).Output()
-		cancel()
+		out, err := udevadmInfo(ctx, p)
 		if err == nil {
 			props := ParseUdevProps(string(out))
 			s.VendorID = props["ID_VENDOR_ID"]

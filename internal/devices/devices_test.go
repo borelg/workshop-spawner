@@ -1,6 +1,54 @@
 package devices
 
-import "testing"
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestScanCached(t *testing.T) {
+	dir := t.TempDir()
+	dev := filepath.Join(dir, "ttyUSB0")
+	if err := os.WriteFile(dev, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	oldPaths, oldUdev := serialPaths, udevadmInfo
+	t.Cleanup(func() { serialPaths, udevadmInfo = oldPaths, oldUdev })
+	serialPaths = func() []string { return []string{dev} }
+	calls := 0
+	udevadmInfo = func(ctx context.Context, path string) ([]byte, error) {
+		calls++
+		return []byte("ID_VENDOR_ID=10c4\nID_MODEL_ID=ea60\n"), nil
+	}
+	scanMu.Lock()
+	scanOK = false
+	scanCache = nil
+	scanAt = time.Time{}
+	scanMu.Unlock()
+
+	first := Scan(context.Background())
+	second := Scan(context.Background())
+	if calls != 1 {
+		t.Fatalf("two scans within 10s must exec udevadm once, got %d", calls)
+	}
+	if len(first) != 1 || first[0].VendorID != "10c4" || first[0].ProductID != "ea60" {
+		t.Fatalf("scan result: %+v", first)
+	}
+	if len(second) != 1 || second[0].Path != dev {
+		t.Fatalf("cached scan result: %+v", second)
+	}
+
+	scanMu.Lock()
+	scanAt = scanAt.Add(-11 * time.Second)
+	scanMu.Unlock()
+	Scan(context.Background())
+	if calls != 2 {
+		t.Fatalf("scan after TTL must re-exec udevadm, got %d calls", calls)
+	}
+}
 
 func TestMajorMinor(t *testing.T) {
 	major, minor := MajorMinor(188<<8 | 0)

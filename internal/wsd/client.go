@@ -84,6 +84,18 @@ func (c *Client) SocketPath() string {
 	return c.socketPath
 }
 
+// SetTimeout overrides the per-request timeout; zero restores the 30s default.
+func (c *Client) SetTimeout(d time.Duration) {
+	c.timeout = d
+}
+
+func (c *Client) requestTimeout() time.Duration {
+	if c.timeout > 0 {
+		return c.timeout
+	}
+	return 30 * time.Second
+}
+
 func (c *Client) raw(ctx context.Context, method, urlpath string, query url.Values, body io.Reader) (*http.Response, error) {
 	// urlpath arrives with escaped segments; concatenating (instead of
 	// path.Join) keeps them from being collapsed into a different endpoint.
@@ -128,6 +140,12 @@ func decodeEnvelope(rsp *http.Response) (*envelope, error) {
 }
 
 func (c *Client) doSync(ctx context.Context, method, urlpath string, query url.Values, body any, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout())
+	defer cancel()
+	return c.doSyncCtx(ctx, method, urlpath, query, body, out)
+}
+
+func (c *Client) doSyncCtx(ctx context.Context, method, urlpath string, query url.Values, body any, out any) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -156,6 +174,8 @@ func (c *Client) doSync(ctx context.Context, method, urlpath string, query url.V
 }
 
 func (c *Client) doAsync(ctx context.Context, method, urlpath string, query url.Values, body any) (json.RawMessage, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout())
+	defer cancel()
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)

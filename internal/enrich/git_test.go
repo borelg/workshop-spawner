@@ -135,6 +135,23 @@ func TestGitTimeout(t *testing.T) {
 	}
 }
 
+func TestGitInfoDeadlineCap(t *testing.T) {
+	stubDir := t.TempDir()
+	stub := "#!/bin/sh\nsleep 4\ncase \"$*\" in\n*rev-parse*) echo main;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "git"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	start := time.Now()
+	info := NewGit(0, os.Geteuid(), os.Getegid()).Info(context.Background(), t.TempDir())
+	if elapsed := time.Since(start); elapsed > 9*time.Second {
+		t.Fatalf("Info not bounded by an overall deadline: %v", elapsed)
+	}
+	if !info.OK || info.Branch != "main" {
+		t.Fatalf("branch must survive the deadline cap: %+v", info)
+	}
+}
+
 func TestGitNonRepoError(t *testing.T) {
 	info := NewGit(0, os.Geteuid(), os.Getegid()).Info(context.Background(), t.TempDir())
 	if info.OK || !strings.Contains(info.Error, "not a git repository") {

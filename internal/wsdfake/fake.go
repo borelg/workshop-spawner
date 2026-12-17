@@ -45,12 +45,29 @@ type Daemon struct {
 	// an API error, leaving the change outcome unknown (one-shot per kind).
 	FailWaitNext map[string]string
 
+	// Delay slows every response by this duration (before taking the lock).
+	Delay time.Duration
+
 	LastExec    map[string]any
 	LastRemount map[string]any
 	LastAction  map[string]any
 	LastPath    string
 
-	nextID int
+	requests       int
+	projectFetches int
+	nextID         int
+}
+
+func (d *Daemon) RequestCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.requests
+}
+
+func (d *Daemon) ProjectFetchCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.projectFetches
 }
 
 func New(t *testing.T) (*wsd.Client, *Daemon) {
@@ -123,6 +140,13 @@ func (d *Daemon) apiError(w http.ResponseWriter, code int, kind, message string)
 
 func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
+	d.requests++
+	delay := d.Delay
+	d.mu.Unlock()
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	d.mu.Lock()
 	d.LastPath = r.URL.EscapedPath()
 	p := r.URL.Path
 	if strings.HasPrefix(p, "/v1/tasks/") && strings.Contains(p, "/websocket/") {
@@ -138,6 +162,7 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.sync(w, wsd.SysInfo{Version: d.SysVersion, BootID: "boot-1"})
 
 	case p == "/v1/projects" && r.Method == "GET":
+		d.projectFetches++
 		d.sync(w, d.Projects)
 
 	case p == "/v1/projects" && r.Method == "POST":
