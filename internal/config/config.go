@@ -213,8 +213,8 @@ func ValidateValue(key, value string) error {
 		}
 	case "npm-registry":
 		u, err := url.Parse(value)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-			return fmt.Errorf("npm-registry must be an http or https URL")
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("npm-registry must be an http or https URL with a host")
 		}
 	case "auth-token":
 	default:
@@ -254,13 +254,29 @@ func ValidateSettings(vals map[string]string) error {
 	return nil
 }
 
-func Set(key, value string) error {
+// SetAll applies every pair in ONE snapctl set call, which snapd treats as
+// a single transaction: on failure nothing is persisted. Keys are sorted
+// for a deterministic command line.
+func SetAll(vals map[string]string) error {
 	if !inSnap() {
 		return fmt.Errorf("not running inside a snap; use environment variables instead")
 	}
-	out, err := exec.Command("snapctl", "set", key+"="+value).CombinedOutput()
+	if len(vals) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(vals))
+	for k := range vals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	args := make([]string, 0, len(keys)+1)
+	args = append(args, "set")
+	for _, k := range keys {
+		args = append(args, k+"="+vals[k])
+	}
+	out, err := exec.Command("snapctl", args...).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("snapctl set %s: %v: %s", key, err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("snapctl set %s: %v: %s", strings.Join(keys, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

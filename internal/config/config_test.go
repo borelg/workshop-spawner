@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -95,6 +96,8 @@ func TestValidateValue(t *testing.T) {
 		{"npm-registry", "http://localhost:4873", false},
 		{"npm-registry", "ftp://registry.npmjs.org", true},
 		{"npm-registry", "registry.npmjs.org", true},
+		{"npm-registry", "http://", true},
+		{"npm-registry", "https:/x", true},
 		{"npm-registry", "", true},
 		{"auth-token", "", false},
 		{"auth-token", "anything goes", false},
@@ -132,6 +135,86 @@ func TestLoadRejectsShortRefreshInterval(t *testing.T) {
 	t.Setenv("WS_REFRESH_INTERVAL", "2s")
 	if _, err := Load(); err != nil {
 		t.Fatalf("2s should be accepted: %v", err)
+	}
+}
+
+// fakeSnapctlScript installs a fake snapctl on PATH. On `set` it either
+// persists every pair to a state file (success) or exits 1 persisting
+// nothing (failure), modeling snapd's single-transaction semantics.
+func fakeSnapctlScript(t *testing.T, failSet bool) (log, state string) {
+	t.Helper()
+	binDir := t.TempDir()
+	log = filepath.Join(t.TempDir(), "snapctl.log")
+	state = filepath.Join(t.TempDir(), "state")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + log + "\n"
+	if failSet {
+		script += "if [ \"$1\" = set ]; then echo 'snapctl: simulated failure' >&2; exit 1; fi\n"
+	} else {
+		script += "if [ \"$1\" = set ]; then shift; printf '%s\\n' \"$@\" >> " + state + "; fi\n"
+	}
+	script += "exit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "snapctl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SNAP_INSTANCE_NAME", "workshop-spawner")
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	return log, state
+}
+
+func TestSetAllSingleTransaction(t *testing.T) {
+	log, state := fakeSnapctlScript(t, false)
+	if err := SetAll(map[string]string{}); err != nil {
+		t.Fatalf("empty map: %v", err)
+	}
+	if data, err := os.ReadFile(log); err == nil && len(data) > 0 {
+		t.Fatalf("empty map invoked snapctl: %s", data)
+	}
+	if err := SetAll(map[string]string{"refresh-interval": "10s", "git-enabled": "false"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("want one snapctl call, got %v", lines)
+	}
+	if lines[0] != "set git-enabled=false refresh-interval=10s" {
+		t.Fatalf("want one batched set with sorted pairs, got %q", lines[0])
+	}
+	st, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(st) != "git-enabled=false\nrefresh-interval=10s\n" {
+		t.Fatalf("persisted state: %q", st)
+	}
+}
+
+func TestSetAllFailureNamesBatchPersistsNothing(t *testing.T) {
+	log, state := fakeSnapctlScript(t, true)
+	err := SetAll(map[string]string{"refresh-interval": "10s", "git-enabled": "false"})
+	if err == nil {
+		t.Fatal("expected error from failing snapctl")
+	}
+	if !strings.Contains(err.Error(), "git-enabled") || !strings.Contains(err.Error(), "refresh-interval") {
+		t.Fatalf("error must name the batch: %v", err)
+	}
+	data, _ := os.ReadFile(log)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "set ") {
+		t.Fatalf("want exactly one batched set attempt, got %v", lines)
+	}
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("state persisted despite transaction failure")
+	}
+}
+
+func TestSetAllOutsideSnap(t *testing.T) {
+	t.Setenv("SNAP_INSTANCE_NAME", "")
+	if err := SetAll(map[string]string{"git-enabled": "true"}); err == nil {
+		t.Fatal("expected error outside a snap")
 	}
 }
 

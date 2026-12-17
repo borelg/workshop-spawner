@@ -530,11 +530,9 @@ func (s *Server) apiPutSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid settings", "errors": errs})
 		return
 	}
-	for key, value := range body {
-		if err := config.Set(key, value); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
+	if err := config.SetAll(body); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
 	}
 	writeOK(w, map[string]any{"restartRequired": true})
 }

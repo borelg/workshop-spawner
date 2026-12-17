@@ -834,17 +834,35 @@ func TestSettingsAPI(t *testing.T) {
 	}
 }
 
+// fakeSnapctl installs a fake snapctl on PATH and returns the persisted-
+// state log: one "set k=v" line per pair snapd would commit. A `set` call
+// is one transaction — on failure nothing is persisted.
 func fakeSnapctl(t *testing.T) string {
 	t.Helper()
+	state, _ := fakeSnapctlMode(t, false)
+	return state
+}
+
+// fakeSnapctlMode returns (state log, raw argv log). The raw log records
+// every snapctl invocation verbatim so tests can assert transaction shape.
+func fakeSnapctlMode(t *testing.T, failSet bool) (string, string) {
+	t.Helper()
 	binDir := t.TempDir()
-	log := filepath.Join(t.TempDir(), "snapctl.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + log + "\nexit 0\n"
+	raw := filepath.Join(t.TempDir(), "snapctl.raw")
+	state := filepath.Join(t.TempDir(), "snapctl.state")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + raw + "\n"
+	if failSet {
+		script += "if [ \"$1\" = set ]; then echo 'snapctl: simulated failure' >&2; exit 1; fi\n"
+	} else {
+		script += "if [ \"$1\" = set ]; then shift; for p in \"$@\"; do printf 'set %s\\n' \"$p\" >> " + state + "; done; fi\n"
+	}
+	script += "exit 0\n"
 	if err := os.WriteFile(filepath.Join(binDir, "snapctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SNAP_INSTANCE_NAME", "workshop-spawner")
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
-	return log
+	return state, raw
 }
 
 func snapctlCalls(t *testing.T, log string) []string {
@@ -902,16 +920,45 @@ func TestPutSettingsAtomicAcrossKeys(t *testing.T) {
 }
 
 func TestPutSettingsValidKeysApplied(t *testing.T) {
-	log := fakeSnapctl(t)
+	state, raw := fakeSnapctlMode(t, false)
 	env := newTestEnv(t, nil)
 	rsp, data := env.do(t, "PUT", "/api/settings", `{"git-enabled":"false","refresh-interval":"10s"}`, false)
 	if rsp.StatusCode != 200 || data["ok"] != true {
 		t.Fatalf("valid settings: %d %v", rsp.StatusCode, data)
 	}
-	calls := snapctlCalls(t, log)
-	joined := strings.Join(calls, "\n")
-	if !strings.Contains(joined, "set git-enabled=false") || !strings.Contains(joined, "set refresh-interval=10s") {
-		t.Fatalf("expected both keys applied, got: %v", calls)
+	calls := snapctlCalls(t, raw)
+	if len(calls) != 1 {
+		t.Fatalf("want a single snapctl transaction, got %v", calls)
+	}
+	if calls[0] != "set git-enabled=false refresh-interval=10s" {
+		t.Fatalf("batch must carry every key in one call, got: %v", calls)
+	}
+	persisted := snapctlCalls(t, state)
+	if len(persisted) != 2 {
+		t.Fatalf("want both keys persisted, got %v", persisted)
+	}
+}
+
+func TestPutSettingsSnapctlFailureIsAtomic(t *testing.T) {
+	state, raw := fakeSnapctlMode(t, true)
+	env := newTestEnv(t, nil)
+	rsp, data := env.do(t, "PUT", "/api/settings", `{"git-enabled":"false","refresh-interval":"10s"}`, false)
+	if rsp.StatusCode != 500 {
+		t.Fatalf("snapctl failure: got %d, want 500: %v", rsp.StatusCode, data)
+	}
+	msg, _ := data["error"].(string)
+	if !strings.Contains(msg, "git-enabled") || !strings.Contains(msg, "refresh-interval") {
+		t.Fatalf("error must name the failed batch: %v", data)
+	}
+	calls := snapctlCalls(t, raw)
+	if len(calls) != 1 {
+		t.Fatalf("want exactly one batched attempt (no per-key writes), got %v", calls)
+	}
+	if !strings.Contains(calls[0], "git-enabled=false") || !strings.Contains(calls[0], "refresh-interval=10s") {
+		t.Fatalf("attempt must carry every key, got: %v", calls)
+	}
+	if persisted := snapctlCalls(t, state); len(persisted) != 0 {
+		t.Fatalf("keys persisted despite transaction failure: %v", persisted)
 	}
 }
 
