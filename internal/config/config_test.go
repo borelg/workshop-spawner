@@ -218,6 +218,16 @@ func TestSetAllOutsideSnap(t *testing.T) {
 	}
 }
 
+func TestSetAllEmptyOutsideSnap(t *testing.T) {
+	t.Setenv("SNAP_INSTANCE_NAME", "")
+	if err := SetAll(nil); err != nil {
+		t.Fatalf("SetAll(nil) outside snap must no-op: %v", err)
+	}
+	if err := SetAll(map[string]string{}); err != nil {
+		t.Fatalf("SetAll(empty) outside snap must no-op: %v", err)
+	}
+}
+
 func TestDetectWorkshopSocket(t *testing.T) {
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "workshop.socket")

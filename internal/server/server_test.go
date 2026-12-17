@@ -847,10 +847,20 @@ func fakeSnapctl(t *testing.T) string {
 // every snapctl invocation verbatim so tests can assert transaction shape.
 func fakeSnapctlMode(t *testing.T, failSet bool) (string, string) {
 	t.Helper()
+	state, raw, _ := fakeSnapctlFull(t, failSet)
+	return state, raw
+}
+
+// fakeSnapctlFull additionally returns an exact-argv log: every snapctl
+// invocation's arguments NUL-separated, so values with spaces, quotes or
+// newlines can be asserted element-for-element.
+func fakeSnapctlFull(t *testing.T, failSet bool) (string, string, string) {
+	t.Helper()
 	binDir := t.TempDir()
 	raw := filepath.Join(t.TempDir(), "snapctl.raw")
 	state := filepath.Join(t.TempDir(), "snapctl.state")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + raw + "\n"
+	argv := filepath.Join(t.TempDir(), "snapctl.argv")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + raw + "\nprintf '%s\\0' \"$@\" >> " + argv + "\n"
 	if failSet {
 		script += "if [ \"$1\" = set ]; then echo 'snapctl: simulated failure' >&2; exit 1; fi\n"
 	} else {
@@ -862,7 +872,17 @@ func fakeSnapctlMode(t *testing.T, failSet bool) (string, string) {
 	}
 	t.Setenv("SNAP_INSTANCE_NAME", "workshop-spawner")
 	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
-	return state, raw
+	return state, raw, argv
+}
+
+func snapctlArgv(t *testing.T, log string) []string {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elems := strings.Split(string(data), "\x00")
+	return elems[:len(elems)-1] // trailing NUL after last element
 }
 
 func snapctlCalls(t *testing.T, log string) []string {
@@ -959,6 +979,42 @@ func TestPutSettingsSnapctlFailureIsAtomic(t *testing.T) {
 	}
 	if persisted := snapctlCalls(t, state); len(persisted) != 0 {
 		t.Fatalf("keys persisted despite transaction failure: %v", persisted)
+	}
+}
+
+func TestPutSettingsEmptyBodyOutsideSnap(t *testing.T) {
+	t.Setenv("SNAP_INSTANCE_NAME", "")
+	env := newTestEnv(t, nil)
+	rsp, data := env.do(t, "PUT", "/api/settings", `{}`, false)
+	if rsp.StatusCode != 200 || data["ok"] != true {
+		t.Fatalf("empty body outside snap: got %d, want 200 ok=true: %v", rsp.StatusCode, data)
+	}
+}
+
+func TestPutSettingsArgvElementsExact(t *testing.T) {
+	for _, value := range []string{`a b'c"d`, "line1\nline2"} {
+		t.Run(value, func(t *testing.T) {
+			_, _, argv := fakeSnapctlFull(t, false)
+			env := newTestEnv(t, nil)
+			body, err := json.Marshal(map[string]string{"auth-token": value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rsp, data := env.do(t, "PUT", "/api/settings", string(body), false)
+			if rsp.StatusCode != 200 || data["ok"] != true {
+				t.Fatalf("auth-token PUT: %d %v", rsp.StatusCode, data)
+			}
+			got := snapctlArgv(t, argv)
+			want := []string{"set", "auth-token=" + value}
+			if len(got) != len(want) {
+				t.Fatalf("argv elements: got %q, want %q", got, want)
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("argv[%d]: got %q, want %q (no shell quoting may alter elements)", i, got[i], want[i])
+				}
+			}
+		})
 	}
 }
 

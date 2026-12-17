@@ -256,13 +256,14 @@ func ValidateSettings(vals map[string]string) error {
 
 // SetAll applies every pair in ONE snapctl set call, which snapd treats as
 // a single transaction: on failure nothing is persisted. Keys are sorted
-// for a deterministic command line.
+// for a deterministic command line. An empty map is a no-op, even outside
+// a snap.
 func SetAll(vals map[string]string) error {
-	if !inSnap() {
-		return fmt.Errorf("not running inside a snap; use environment variables instead")
-	}
 	if len(vals) == 0 {
 		return nil
+	}
+	if !inSnap() {
+		return fmt.Errorf("not running inside a snap; use environment variables instead")
 	}
 	keys := make([]string, 0, len(vals))
 	for k := range vals {
