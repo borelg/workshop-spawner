@@ -309,7 +309,15 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.sync(w, pr)
 
 	case p == "/v1/find" && r.Method == "GET":
-		d.sync(w, d.Sdks)
+		// Like the SDK Store: match the query against name and summary.
+		q := strings.ToLower(r.URL.Query().Get("q"))
+		found := []wsd.SdkSummary{}
+		for _, sdk := range d.Sdks {
+			if strings.Contains(strings.ToLower(sdk.Name+" "+sdk.Summary), q) {
+				found = append(found, sdk)
+			}
+		}
+		d.sync(w, found)
 
 	case strings.HasPrefix(p, "/v1/sdks/") && r.Method == "GET":
 		name := strings.TrimPrefix(p, "/v1/sdks/")

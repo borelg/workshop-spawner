@@ -65,14 +65,12 @@ for the HTTP API and [docs/security.md](docs/security.md) for the threat model.
 
 ## Screenshots
 
-`docs/screenshots/` are rendered from the demo server. After visual changes:
+`docs/screenshots/` are rendered from the demo server by `scripts/screenshots.mjs`, which
+drives headless Chrome so it can capture a selection, an SDK search and the jobs panel.
+After visual changes:
 
 ```sh
-make demo &   # wait for DEMO_URL, then capture at 1440px wide, 2x scale
-google-chrome --headless=new --hide-scrollbars --window-size=1440,960 \
-  --force-device-scale-factor=2 --blink-settings=preferredColorScheme=0 \
-  --screenshot=docs/screenshots/inventory-dark.png http://127.0.0.1:8490/
+make demo &                            # wait for DEMO_URL
+node scripts/screenshots.mjs           # needs google-chrome and Node 22+
 touch /tmp/ws-demo.stop
 ```
-
-Use `preferredColorScheme=1` for the light-theme shots.
