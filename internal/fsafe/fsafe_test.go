@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"workshop-spawner/internal/fsafe"
 )
@@ -251,5 +252,51 @@ func TestCheckPath(t *testing.T) {
 	}
 	if err := fsafe.CheckPath(filepath.Join(root, "link", "file.txt")); err == nil {
 		t.Fatal("expected refusal for symlinked intermediate")
+	}
+}
+
+func TestWriteFileRefusesHardlinkWithoutTruncating(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("precious"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "planted")
+	if err := os.Link(victim, link); err != nil {
+		t.Skipf("hardlinks unavailable: %v", err)
+	}
+	if err := fsafe.WriteFile(link, []byte("pwned"), 0o644, os.Getuid(), os.Getgid()); err == nil {
+		t.Fatal("write through a hardlink must be refused")
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "precious" {
+		t.Fatalf("hardlinked target was modified: %q", got)
+	}
+}
+
+func TestWriteFileRefusesFIFOWithoutBlocking(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- fsafe.WriteFile(fifo, []byte("x"), 0o644, os.Getuid(), os.Getgid()) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("write to a FIFO must be refused")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("WriteFile blocked on a FIFO")
+	}
+}
+
+func TestWriteFileOverwritesRegularFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	os.WriteFile(path, []byte("a much longer original body"), 0o600)
+	if err := fsafe.WriteFile(path, []byte("short"), 0o644, os.Getuid(), os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "short" {
+		t.Fatalf("content = %q, want truncated overwrite", got)
 	}
 }

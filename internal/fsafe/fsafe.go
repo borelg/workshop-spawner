@@ -132,11 +132,31 @@ func WriteFile(path string, data []byte, mode os.FileMode, uid, gid int) error {
 		return err
 	}
 	defer closeFd(dirfd)
-	fd, err := syscall.Openat(dirfd, filepath.Base(path), syscall.O_WRONLY|syscall.O_CREAT|syscall.O_TRUNC|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, uint32(mode.Perm()))
+	// No O_TRUNC at open: the target is vetted first, so a planted hardlink to
+	// another file is refused before anything is truncated. O_NONBLOCK keeps a
+	// planted FIFO from blocking the open; it is a no-op for regular files.
+	fd, err := syscall.Openat(dirfd, filepath.Base(path), syscall.O_WRONLY|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, uint32(mode.Perm()))
 	if err != nil {
 		return err
 	}
 	f := os.NewFile(uintptr(fd), filepath.Base(path))
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		f.Close()
+		return err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		f.Close()
+		return fmt.Errorf("refusing to write %q: not a regular file", path)
+	}
+	if st.Nlink > 1 {
+		f.Close()
+		return fmt.Errorf("refusing to write %q: file has %d hard links", path, st.Nlink)
+	}
+	if err := f.Truncate(0); err != nil {
+		f.Close()
+		return err
+	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()
 		return err
