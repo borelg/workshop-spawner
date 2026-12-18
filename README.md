@@ -70,7 +70,7 @@ Open **http://127.0.0.1:8484**. Your workshops are already there.
    Missing git info? Hover the `git?` badge for the exact reason.
 2. **Open terminal** — click it on any workshop row. A terminal opens inside the workshop,
    in the project folder.
-3. **Centralize your opencode config** — open *opencode Config*, paste your `opencode.json`
+3. **Centralize your opencode config** — open *opencode config*, paste your `opencode.json`
    (providers, models, keys), save, then *Apply to all workshops*. Keys are stored `0600`
    and never shown back in full.
 4. **Spawn** — click *Spawn workshop*, choose a folder and SDKs, submit.

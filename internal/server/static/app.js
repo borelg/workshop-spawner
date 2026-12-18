@@ -79,6 +79,7 @@ function toast(msg, kind = "ok", action = null) {
   const wrap = $("#toasts");
   const el = document.createElement("div");
   el.className = "toast " + kind;
+  if (kind === "error") el.setAttribute("role", "alert");
   const span = document.createElement("span");
   span.textContent = msg;
   el.appendChild(span);
@@ -103,6 +104,15 @@ function toast(msg, kind = "ok", action = null) {
 }
 
 let modalOpen = false;
+
+// Background is inert while a dialog is open so focus and AT stay inside it.
+function setBackgroundInert(on) {
+  for (const sel of ["header", "#main"]) {
+    const el = document.querySelector(sel);
+    if (el) el.inert = on;
+  }
+}
+
 function openModal(opts) {
   if (modalOpen) return Promise.resolve(opts.input ? null : false);
   if (jobsPanelOpen) closeJobsPanel();
@@ -134,6 +144,7 @@ function openModal(opts) {
     const close = (result) => {
       backdrop.classList.add("hidden");
       document.body.classList.remove("modal-open");
+      setBackgroundInert(false);
       document.removeEventListener("keydown", onKey, true);
       backdrop.removeEventListener("click", onBackdrop);
       confirmBtn.onclick = null;
@@ -169,6 +180,7 @@ function openModal(opts) {
     backdrop.addEventListener("click", onBackdrop);
     backdrop.classList.remove("hidden");
     document.body.classList.add("modal-open");
+    setBackgroundInert(true);
     (inp ? inputEl : confirmBtn).focus();
   });
 }
@@ -258,9 +270,9 @@ function ocCell(e) {
   if (e.opencode) {
     const o = e.opencode;
     if (o.installed && o.latest && !o.upToDate) {
-      oc = `<span class="badge warn" title="latest: ${esc(o.latest)}">${esc(o.installed)} &uarr;</span>`;
+      oc = `<span class="badge warn mono" title="latest: ${esc(o.latest)}">${esc(o.installed)} &uarr;</span>`;
     } else if (o.installed) {
-      oc = `<span class="badge ok">${esc(o.installed)}</span>`;
+      oc = `<span class="badge ok mono">${esc(o.installed)}</span>`;
     } else if (o.error) {
       oc = `<span class="badge err" title="${esc(o.error)}">?</span>`;
     }
@@ -273,7 +285,7 @@ function ocCell(e) {
 }
 
 function gitCell(e) {
-  if (e.git && e.git.ok) return `<span class="chip">${esc(e.git.branch)}${e.git.dirty ? " *" : ""}</span>`;
+  if (e.git && e.git.ok) return `<span class="chip mono">${esc(e.git.branch)}${e.git.dirty ? " *" : ""}</span>`;
   if (e.git && e.git.error) return `<span class="badge warn" title="${esc(e.git.error)}">git?</span>`;
   return "—";
 }
@@ -295,15 +307,15 @@ function lastUsedCell(e) {
 function rowHTML(e) {
   return `<tr data-key="${esc(entryKey(e))}">
     <td class="select-cell"><input type="checkbox" data-select="${esc(entryKey(e))}" aria-label="Select ${esc(e.name)}"></td>
-    <td><a href="/w/${esc(e.projectId)}/${esc(e.name)}"><strong>${esc(e.name)}</strong></a><br>
+    <td class="name-cell"><a href="/w/${esc(e.projectId)}/${esc(e.name)}"><strong>${esc(e.name)}</strong></a><br>
       <button class="shell-btn" data-terminal="${esc(e.projectId)}/${esc(e.name)}">${termIcon}Terminal</button></td>
-    <td class="folder" title="${esc(e.projectPath)}"><div class="pathcell"><span>${esc(e.projectPath)}</span>${copyBtn(e.projectPath)}</div></td>
-    <td data-cell="status">${statusBadge(e)}</td>
-    <td data-cell="sdks">${sdkChips(e.sdks)}</td>
-    <td data-cell="oc">${ocCell(e)}</td>
-    <td data-cell="git">${gitCell(e)}</td>
-    <td data-cell="res">${resCell(e)}</td>
-    <td data-cell="lastUsed" class="muted" title="${e.stats ? esc(absTime(e.stats.lastUsedAt)) : ""}">${lastUsedCell(e)}</td>
+    <td class="folder" data-label="Folder" title="${esc(e.projectPath)}"><div class="pathcell"><span>${esc(e.projectPath)}</span>${copyBtn(e.projectPath)}</div></td>
+    <td data-cell="status" data-label="Status">${statusBadge(e)}</td>
+    <td data-cell="sdks" data-label="SDKs">${sdkChips(e.sdks)}</td>
+    <td data-cell="oc" data-label="opencode">${ocCell(e)}</td>
+    <td data-cell="git" data-label="Git">${gitCell(e)}</td>
+    <td data-cell="res" data-label="Resources">${resCell(e)}</td>
+    <td data-cell="lastUsed" data-label="Last used" class="muted" title="${e.stats ? esc(absTime(e.stats.lastUsedAt)) : ""}">${lastUsedCell(e)}</td>
   </tr>`;
 }
 
@@ -610,6 +622,7 @@ function openJobsPanel() {
   renderJobsPanel();
   $("#jobs-backdrop").classList.remove("hidden");
   document.body.classList.add("modal-open");
+  setBackgroundInert(true);
   document.addEventListener("keydown", jobsPanelKey, true);
   $("#jobs-close").focus();
 }
@@ -619,6 +632,7 @@ function closeJobsPanel() {
   jobsPanelOpen = false;
   $("#jobs-backdrop").classList.add("hidden");
   document.body.classList.remove("modal-open");
+  setBackgroundInert(false);
   document.removeEventListener("keydown", jobsPanelKey, true);
   if (jobsPrevFocus && jobsPrevFocus.isConnected) jobsPrevFocus.focus({ preventScroll: true });
 }
@@ -721,16 +735,22 @@ pages.inventory = () => {
     }
     const orphans = snapshot.orphans || [];
     const attention = outdated + orphans.length;
-    const tile = (key, cls) => `
-      <button type="button" class="kpi" data-kpi="${key}" aria-pressed="${filterKey === key}" title="Filter: ${esc(statusLabel(key))}">
-        <span class="kpi-label"><span class="kpi-dot ${cls}"></span>${esc(statusLabel(key))}</span>
+    const keys = ["running", "stopped", "other"];
+    const tile = (key) => `
+      <button type="button" class="kpi" data-kpi="${key}" aria-pressed="${filterKey === key}" title="Show only: ${esc(statusLabel(key))}">
+        <span class="kpi-dot ${key}" aria-hidden="true"></span><span class="kpi-label">${esc(statusLabel(key))}</span>
         <span class="kpi-num">${counts[key]}</span>
       </button>`;
     setHTML($("#fleet"),
-      tile("running", "running") + tile("stopped", "stopped") + tile("other", "other") +
-      `<div class="kpi static${attention ? " attention" : ""}" title="${outdated} outdated opencode · ${orphans.length} orphaned instances">
-        <span class="kpi-label"><span class="kpi-dot warn"></span>Attention</span>
-        <span class="kpi-num">${attention}</span>
+      `<div class="fleet-total"><span class="fleet-num">${all.length}</span><span class="fleet-cap">${all.length === 1 ? "workshop" : "workshops"}</span></div>
+      <div class="fleet-main">
+        <div class="fleet-bar" aria-hidden="true">${keys.filter((k) => counts[k]).map((k) =>
+          `<span class="seg ${k}" style="flex-grow:${counts[k]}"></span>`).join("")}</div>
+        <div class="fleet-legend" role="group" aria-label="Filter by status">${keys.map(tile).join("")}
+          <span class="kpi static${attention ? " attention" : ""}" title="${outdated} outdated opencode · ${orphans.length} orphaned instances">
+            <span class="kpi-dot warn" aria-hidden="true"></span><span class="kpi-num">${attention}</span><span class="kpi-label">${attention === 1 ? "needs" : "need"} attention</span>
+          </span>
+        </div>
       </div>`);
 
     const filtered = all.filter((e) => {
@@ -985,7 +1005,7 @@ pages.detail = () => {
     setHTML($("#detail-actions"),
       `<button class="secondary" data-terminal="${esc(pid)}/${esc(name)}">${termIcon}Open terminal</button>` +
       actions.map((a) =>
-        `<button data-action="${a}" class="${a === "remove" ? "danger" : a === "stop" ? "secondary" : "primary"}">${a[0].toUpperCase() + a.slice(1)}</button>`).join(""));
+        `<button data-action="${a}" class="${a === "remove" ? "danger" : a === "start" || a === "launch" ? "primary" : "secondary"}">${a[0].toUpperCase() + a.slice(1)}</button>`).join(""));
 
     const kv = [
       ["Project ID", e.projectId],
@@ -1022,12 +1042,12 @@ pages.detail = () => {
           <dt>Up to date</dt><dd>${o.upToDate ? '<span class="badge ok">yes</span>' : '<span class="badge warn">no</span>'}</dd>
           <dt>Config source</dt><dd>${esc(o.configSource || "SDK default")} ${o.centralized ? '<span class="badge ok">centralized</span>' : o.configSource ? '<span class="badge warn">not central</span>' : ""}</dd>
           <dt>Coding squad</dt><dd>${e.squad && e.squad.installed
-            ? `<span class="badge ok">v${esc(e.squad.version)}</span>${e.squad.outdated ? ' <span class="badge warn">update available</span>' : ""}`
+            ? `<span class="badge ok mono">v${esc(e.squad.version)}</span>${e.squad.outdated ? ' <span class="badge warn">update available</span>' : ""}`
             : '<span class="muted">not installed</span>'}</dd>
         </dl>
         ${o.error ? `<div class="banner warn">${esc(o.error)}</div>` : ""}
-        <div class="toolbar" style="margin-top:12px">
-          <button id="oc-upgrade" class="primary">Update opencode</button>
+        <div class="toolbar" style="margin-top:16px">
+          <button id="oc-upgrade" class="${!o.upToDate && e.running ? "primary" : "secondary"}">Update opencode</button>
           <button id="oc-apply" class="secondary">Apply central config</button>
           ${e.squad && e.squad.installed
             ? `${e.squad.outdated ? '<button id="squad-update" class="secondary">Update squad</button>' : ""}<button id="squad-remove" class="danger">Remove squad</button>`
@@ -1589,7 +1609,7 @@ const setTheme = (t, persist) => {
   themeToggle.setAttribute("aria-label", label);
   themeToggle.title = label;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = t === "dark" ? "#0f172a" : "#f7f7f7";
+  if (meta) meta.content = t === "dark" ? "#101418" : "#f7f8f9";
 };
 setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light", false);
 themeToggle.onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark", true);

@@ -159,6 +159,7 @@ function makeHarness(opts = {}) {
   vm.runInContext(slice("function setHTML(el, html) {", "function csrf() {"), ctx, { filename: "app.js[setHTML]" });
   vm.runInContext(slice("function relTime(iso) {", "function fmtBytes(n) {"), ctx, { filename: "app.js[time]" });
   vm.runInContext(slice("const jobLabels = {", "const panelPollers"), ctx, { filename: "app.js[jobLabels]" });
+  vm.runInContext(slice("function setBackgroundInert(on) {", "function openModal(opts) {"), ctx, { filename: "app.js[inert]" });
   vm.runInContext(slice("let jobsData = null;", "const pages = {};"), ctx, { filename: "app.js[jobs]" });
   if (opts.wiring) {
     vm.runInContext(slice('$("#jobs-badge").onclick = openJobsPanel;', "startJobsPoller();"), ctx, { filename: "app.js[wiring]" });
