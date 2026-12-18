@@ -37,9 +37,9 @@ func plantConfig(t *testing.T, env *testEnv, content string) {
 func TestEdgeGetConfigInvalidFailsClosedNoLeak(t *testing.T) {
 	bad := []string{
 		`{"provider":{"p":{"options":{"apiKey":"` + leakSecret + `"}}`, // truncated
-		`{"provider":{}} trailing garbage ` + leakSecret,              // trailing junk
-		``,                       // empty file
-		`   `,                    // whitespace only
+		`{"provider":{}} trailing garbage ` + leakSecret,               // trailing junk
+		``,                                  // empty file
+		`   `,                               // whitespace only
 		`{"apiKey":"` + leakSecret + `"\q}`, // bad escape
 		`{not json at all ` + leakSecret,
 	}
@@ -130,10 +130,10 @@ func TestEdgePutConfigInvalidBody400(t *testing.T) {
 	invalid := []string{
 		`{"config":"not json"}`,
 		`{"config":""}`,
-		`{"config":"[1,2,3]"}`,          // valid JSON, not an object
-		`{"config":"null"}`,             // null doc
+		`{"config":"[1,2,3]"}`,           // valid JSON, not an object
+		`{"config":"null"}`,              // null doc
 		`{"config":"{\"provider\":42}"}`, // provider wrong type
-		`not a json request body`,       // malformed envelope
+		`not a json request body`,        // malformed envelope
 	}
 	for i, body := range invalid {
 		rsp, data := env.do(t, "PUT", "/api/opencode/config", body, false)
@@ -287,12 +287,12 @@ func TestEdgeConfigUIStaticLintAndBanner(t *testing.T) {
 	}
 	js := string(src)
 	must := []string{
-		`JSON.parse($("#config-editor").value)`,                  // pre-save lint
-		`$("#config-error").textContent`,                        // banner via textContent
-		"The stored config is not valid JSON",                   // banner copy
-		`err.status === 422 && err.data && err.data.invalid`,    // 422 invalid branch
-		`$("#config-editor").disabled = blocked`,                // editor blocked
-		`$("#config-save").disabled = blocked`,                  // save blocked
+		`JSON.parse($("#config-editor").value)`,              // pre-save lint
+		`$("#config-error").textContent`,                     // banner via textContent
+		"The stored config is not valid JSON",                // banner copy
+		`err.status === 422 && err.data && err.data.invalid`, // 422 invalid branch
+		`$("#config-editor").disabled = blocked`,             // editor blocked
+		`$("#config-save").disabled = blocked`,               // save blocked
 	}
 	for _, want := range must {
 		if !strings.Contains(js, want) {

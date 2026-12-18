@@ -153,7 +153,7 @@ func edgeBinary(t *testing.T) string {
 			return
 		}
 		edgeBinPath = filepath.Join(dir, "workshop-spawner")
-		out, err := exec.Command("/usr/local/go/bin/go", "build", "-o", edgeBinPath, root).CombinedOutput()
+		out, err := exec.Command("go", "build", "-o", edgeBinPath, root).CombinedOutput()
 		if err != nil {
 			edgeBinErr = fmt.Errorf("go build: %v: %s", err, out)
 		}

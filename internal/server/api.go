@@ -12,7 +12,6 @@ import (
 	"workshop-spawner/internal/inventory"
 	"workshop-spawner/internal/oc"
 	"workshop-spawner/internal/spawn"
-	"workshop-spawner/internal/terminal"
 )
 
 type bulkTarget struct {
@@ -77,7 +76,7 @@ func (s *Server) apiTerminal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workshop not found in inventory")
 		return
 	}
-	if err := terminal.Launch(s.Cfg.UID, s.Cfg.GID, s.Cfg.Groups, entry.ProjectPath); err != nil {
+	if err := s.LaunchTerminal(s.Cfg.UID, s.Cfg.GID, s.Cfg.Groups, entry.ProjectPath); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

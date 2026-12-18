@@ -13,7 +13,7 @@ vet:
 	go vet ./...
 
 js-test:
-	@if [ -d tests/js ]; then node --test tests/js/; else echo "tests/js not present; skipping"; fi
+	@if [ -d tests/js ]; then node --test tests/js/*.test.mjs; else echo "tests/js not present; skipping"; fi
 
 snap:
 	snapcraft pack

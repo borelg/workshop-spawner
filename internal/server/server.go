@@ -21,6 +21,7 @@ import (
 	"workshop-spawner/internal/enrich"
 	"workshop-spawner/internal/inventory"
 	"workshop-spawner/internal/oc"
+	"workshop-spawner/internal/terminal"
 	"workshop-spawner/internal/wsd"
 )
 
@@ -34,8 +35,11 @@ type Server struct {
 	OC     *oc.Manager
 	LXD    *enrich.LXD
 	Jobs   *JobManager
-	csrf   string
-	pages  map[string]*template.Template
+	// LaunchTerminal opens a terminal in a project folder; tests replace it
+	// so they never spawn a real emulator on the developer's desktop.
+	LaunchTerminal func(uid, gid int, groups []uint32, dir string) error
+	csrf           string
+	pages          map[string]*template.Template
 }
 
 func New(cfg config.Config, client *wsd.Client, agg *inventory.Aggregator, ocm *oc.Manager, lxd *enrich.LXD) (*Server, error) {
@@ -44,14 +48,15 @@ func New(cfg config.Config, client *wsd.Client, agg *inventory.Aggregator, ocm *
 		return nil, err
 	}
 	s := &Server{
-		Cfg:    cfg,
-		Client: client,
-		Agg:    agg,
-		OC:     ocm,
-		LXD:    lxd,
-		Jobs:   NewJobManager(),
-		csrf:   hex.EncodeToString(buf),
-		pages:  make(map[string]*template.Template),
+		Cfg:            cfg,
+		Client:         client,
+		Agg:            agg,
+		OC:             ocm,
+		LXD:            lxd,
+		Jobs:           NewJobManager(),
+		LaunchTerminal: terminal.Launch,
+		csrf:           hex.EncodeToString(buf),
+		pages:          make(map[string]*template.Template),
 	}
 	for _, page := range []string{"inventory", "detail", "spawn", "config", "settings"} {
 		tpl, err := template.ParseFS(content, "templates/layout.html", "templates/"+page+".html")
