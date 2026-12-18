@@ -27,6 +27,10 @@ exist. Orphaned instances get flagged instead of silently wasting disk.
   the latest release. One form, done.
 - **Full lifecycle control** — start, stop, launch, refresh, restore, remove, with live task
   progress and abort.
+- **Jobs you can't lose** — spawns, config applies, upgrades and squad installs show up in a
+  header badge on every page. Navigate away and come back, or cancel them from the jobs panel.
+- **Bulk actions on a selection** — sort by name, status or last use, tick the workshops you
+  want, and apply config, update opencode or install the squad on just those (or on all).
 - **Device passthrough** — attach host serial devices (ESP32, Arduino, any ttyUSB/ttyACM)
   as boot-safe hotplug devices: the workshop starts even when the device is unplugged, and it
   appears inside automatically when connected.
@@ -38,6 +42,8 @@ exist. Orphaned instances get flagged instead of silently wasting disk.
   detail page or in bulk.
 - **opencode freshness** — installed version vs. the latest on npm, per workshop or in bulk,
   upgraded in place.
+- **Orphan cleanup** — LXD instances left behind without a project folder are listed and can
+  be removed after typing their name.
 
 ## Quick start
 
@@ -54,12 +60,15 @@ Build and install Spawner (requires [snapcraft](https://snapcraft.io/snapcraft))
 git clone https://github.com/borelg/workshop-spawner.git
 cd workshop-spawner
 snapcraft pack
-sudo snap install --classic --dangerous ./workshop-spawner_0.1.0_amd64.snap
+sudo snap install --classic --dangerous ./workshop-spawner_*_amd64.snap   # or _arm64
 sudo snap set workshop-spawner user=$USER
 sudo snap restart workshop-spawner
 ```
 
 Open **http://127.0.0.1:8484**. Your workshops are already there.
+
+The snap version comes from `git describe` (for example `0.2.0` on a tag, or a commit hash
+like `ad42172` between tags).
 
 > `user` matters: it tells the daemon which account owns your workshops, spawned files and
 > central config. Without it the dashboard sees root's (empty) workshop list.
@@ -142,7 +151,11 @@ devices; workshop-managed mounts and tunnels are protected.
 
 ## Configuration
 
-`sudo snap set workshop-spawner <key>=<value>`, then `sudo snap restart workshop-spawner`:
+`sudo snap set workshop-spawner <key>=<value>`, then `sudo snap restart workshop-spawner`.
+Values are validated before they are accepted: `snap set` fails with a message for an
+invalid value (for example `user=root`, a relative path, or `refresh-interval` under 2s),
+and the daemon refuses to start on an invalid environment override. Check a value up front
+with `workshop-spawner validate key=value`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -170,23 +183,37 @@ A single Go binary runs as a snapd service and talks to:
 - **your project folders** — git state and definition files.
 
 The UI is embedded in the binary (no external assets) and polls at the configured interval.
+Multi-step work runs as jobs (`/api/jobs`) that survive page navigation and can be cancelled.
+
+- **Health:** `GET /healthz` returns `{"status": "ok"|"starting"|"degraded", "workshopd": …, "lxd": …}`
+  (503 when degraded), from the last refresh. It needs no token.
+- **Logs:** JSON lines in the journal (`sudo snap logs workshop-spawner`), one per mutating or
+  failed request (method, path, status, duration; never tokens or bodies).
+  `WS_LOG_LEVEL=debug` adds the UI's polling requests.
+
+More: [architecture](docs/architecture.md) · [HTTP API](docs/api.md).
 
 ## Security
 
-- Localhost-only binding; optional bearer token (`auth-token`).
-- CSRF protection and origin checks on every mutating endpoint.
+- Localhost-only binding, plus a strict `Host` allowlist against DNS rebinding; optional
+  bearer token (`auth-token`, never accepted in the URL).
+- CSRF token and exact-origin checks on every mutating endpoint.
 - Central config stored `0600`; API keys masked in the UI/API and never logged.
-- Spawn paths restricted to `spawn-root`; removal requires typing the workshop name.
+- Hostile repositories stay inert: git runs as your user with hooks, fsmonitor and
+  global/system config disabled; writes into your folders refuse symlinks.
+- Spawn paths restricted to `spawn-root`; removing a workshop or an orphan requires typing
+  its name.
 - Classic confinement is required for the workshopd/LXD sockets; the daemon runs as root
-  and drops to your user for workshopd access, terminal launch and file ownership.
+  and drops to your user for workshopd access, git, terminal launch and file ownership.
+
+Full threat model: [docs/security.md](docs/security.md).
 
 ## Development
 
 ```sh
-go build -o workshop-spawner .   # Go 1.27+
-./workshop-spawner serve         # or: list, probe, version
-go test ./...
-go vet ./...
+make build                       # Go 1.27+; or: go build -o workshop-spawner .
+WS_USER=$USER ./workshop-spawner serve   # or: list, probe, validate, version
+make race vet js-test            # what CI runs
 ```
 
 Outside a snap, configure via `WS_PORT`, `WS_USER`, `WS_WORKSHOP_SOCKET`, `WS_LXD_SOCKET`,
@@ -200,12 +227,9 @@ The workshopd client lives in `internal/wsd` and implements the v0.9.x REST prot
 (sync/async/error envelopes, changes, exec websockets) with a fake daemon for tests —
 if workshop's API evolves, that package is the only place to adjust.
 
-To regenerate the screenshots with demo data:
-
-```sh
-WS_DEMO=1 go test ./internal/server -run TestDemoScreenshots -v
-# serves http://127.0.0.1:8490 with seeded workshops; touch /tmp/ws-demo.stop to end
-```
+`make demo` serves the UI with seeded workshops on http://127.0.0.1:8490 (`touch
+/tmp/ws-demo.stop` to end it); the screenshots above are rendered from it.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the rules that must not regress.
 
 ## License
 

@@ -19,7 +19,7 @@ snap:
 	snapcraft pack
 
 demo:
-	WS_DEMO=1 go test ./internal/server -run TestDemoScreenshots -v
+	WS_DEMO=1 go test ./internal/server -run TestDemoScreenshots -v -timeout 0
 
 clean:
 	rm -f workshop-spawner *.snap
