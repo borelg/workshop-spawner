@@ -48,6 +48,11 @@ type Daemon struct {
 	// Delay slows every response by this duration (before taking the lock).
 	Delay time.Duration
 
+	// hold keeps new changes in progress for this long (see HoldChanges);
+	// pending tracks the changes still being held.
+	hold    time.Duration
+	pending map[string]*pendingChange
+
 	LastExec    map[string]any
 	LastRemount map[string]any
 	LastAction  map[string]any
@@ -56,6 +61,35 @@ type Daemon struct {
 	requests       int
 	projectFetches int
 	nextID         int
+}
+
+type pendingChange struct {
+	readyAt time.Time
+	// apply runs the change's effect on workshop state when it settles
+	// successfully; an aborted or failed change never applies.
+	apply func()
+}
+
+// FailNextChange makes the next change of the given kind (an action such as
+// "launch", "stop", "remove", or "remount"/"exec") finish with err as its
+// change error. One-shot per kind.
+func (d *Daemon) FailNextChange(kind string, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.FailNext == nil {
+		d.FailNext = make(map[string]string)
+	}
+	d.FailNext[kind] = err.Error()
+}
+
+// HoldChanges keeps every change created from now on in progress ("Doing",
+// not ready) for dur before it settles. Waits block meanwhile, honoring the
+// request's timeout query and cancellation; aborting a held change settles it
+// as aborted without applying its effect. dur <= 0 restores instant changes.
+func (d *Daemon) HoldChanges(dur time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.hold = dur
 }
 
 func (d *Daemon) RequestCount() int {
@@ -110,7 +144,86 @@ func (d *Daemon) newChangeLocked(kind, summary string) string {
 		d.Changes[id].Err = msg
 		delete(d.FailNext, kind)
 	}
+	if d.hold > 0 {
+		chg := d.Changes[id]
+		chg.Status, chg.Ready, chg.ReadyTime = "Doing", false, time.Time{}
+		if d.pending == nil {
+			d.pending = make(map[string]*pendingChange)
+		}
+		d.pending[id] = &pendingChange{readyAt: time.Now().Add(d.hold)}
+	}
 	return id
+}
+
+// onSettleLocked runs apply now for an instant change, or when a held change
+// settles successfully.
+func (d *Daemon) onSettleLocked(id string, apply func()) {
+	if pc, ok := d.pending[id]; ok {
+		pc.apply = apply
+		return
+	}
+	apply()
+}
+
+// settleLocked completes held changes whose hold has elapsed.
+func (d *Daemon) settleLocked() {
+	now := time.Now()
+	for id, pc := range d.pending {
+		if now.Before(pc.readyAt) {
+			continue
+		}
+		delete(d.pending, id)
+		chg := d.Changes[id]
+		chg.Ready, chg.ReadyTime = true, now
+		if chg.Err != "" {
+			chg.Status = "Error"
+			continue
+		}
+		chg.Status = "Done"
+		if pc.apply != nil {
+			pc.apply()
+		}
+	}
+}
+
+// serveWait long-polls a change without holding the lock, like workshopd's
+// /wait: it returns once the change is ready, errors when the timeout query
+// elapses, and stops when the client goes away.
+func (d *Daemon) serveWait(w http.ResponseWriter, r *http.Request, id string) {
+	var deadline <-chan time.Time
+	if t, err := time.ParseDuration(r.URL.Query().Get("timeout")); err == nil && t > 0 {
+		timer := time.NewTimer(t)
+		defer timer.Stop()
+		deadline = timer.C
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		d.mu.Lock()
+		d.settleLocked()
+		chg, ok := d.Changes[id]
+		done := true
+		switch {
+		case !ok:
+			d.apiError(w, 404, "not-found", "change not found")
+		case chg.Ready:
+			d.sync(w, chg)
+		default:
+			done = false
+		}
+		d.mu.Unlock()
+		if done {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-deadline:
+			d.apiError(w, 504, "timeout", "timeout waiting for change "+id)
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 func (d *Daemon) sync(w http.ResponseWriter, result any) {
@@ -155,6 +268,21 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		d.serveTaskWS(w, r, behavior)
 		return
 	}
+	d.settleLocked()
+	if strings.HasPrefix(p, "/v1/changes/") && strings.HasSuffix(p, "/wait") && r.Method == "GET" {
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/v1/changes/"), "/wait")
+		if chg, ok := d.Changes[id]; ok {
+			if msg, ok := d.FailWaitNext[chg.Kind]; ok {
+				delete(d.FailWaitNext, chg.Kind)
+				d.apiError(w, 500, "internal-error", msg)
+				d.mu.Unlock()
+				return
+			}
+		}
+		d.mu.Unlock()
+		d.serveWait(w, r, id)
+		return
+	}
 	defer d.mu.Unlock()
 
 	switch {
@@ -191,19 +319,6 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			d.apiError(w, 404, "not-found", "sdk not found")
 		}
 
-	case strings.HasPrefix(p, "/v1/changes/") && strings.HasSuffix(p, "/wait") && r.Method == "GET":
-		id := strings.TrimSuffix(strings.TrimPrefix(p, "/v1/changes/"), "/wait")
-		if chg, ok := d.Changes[id]; ok {
-			if msg, ok := d.FailWaitNext[chg.Kind]; ok {
-				delete(d.FailWaitNext, chg.Kind)
-				d.apiError(w, 500, "internal-error", msg)
-				return
-			}
-			d.sync(w, chg)
-		} else {
-			d.apiError(w, 404, "not-found", "change not found")
-		}
-
 	case strings.HasPrefix(p, "/v1/changes/") && r.Method == "GET":
 		id := strings.TrimPrefix(p, "/v1/changes/")
 		if chg, ok := d.Changes[id]; ok {
@@ -215,6 +330,11 @@ func (d *Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(p, "/v1/changes/") && r.Method == "POST":
 		id := strings.TrimPrefix(p, "/v1/changes/")
 		if chg, ok := d.Changes[id]; ok {
+			if _, held := d.pending[id]; held {
+				delete(d.pending, id)
+				chg.Err = "change aborted"
+				chg.ReadyTime = time.Now()
+			}
 			chg.Status = "Abort"
 			chg.Ready = true
 			d.sync(w, chg)
@@ -258,7 +378,8 @@ func (d *Daemon) serveProjects(w http.ResponseWriter, r *http.Request, p string)
 			id := d.newChangeLocked(action, action)
 			chgErr := d.Changes[id].Err
 			if chgErr == "" || (action == "start" && strings.Contains(strings.ToLower(chgErr), "already running")) {
-				d.applyActionStatusLocked(projectID, action, body["names"])
+				names := body["names"]
+				d.onSettleLocked(id, func() { d.applyActionStatusLocked(projectID, action, names) })
 			}
 			d.async(w, nil, id)
 		default:
@@ -313,20 +434,36 @@ func (d *Daemon) serveProjects(w http.ResponseWriter, r *http.Request, p string)
 }
 
 func (d *Daemon) applyActionStatusLocked(projectID, action string, names any) {
-	status := ""
-	switch action {
-	case "stop":
-		status = "Stopped"
-	case "start":
-		status = "Running"
-	default:
-		return
-	}
 	ws := d.Workshops[projectID]
 	if ws == nil {
 		return
 	}
 	list, _ := names.([]any)
+	if action == "remove" {
+		kept := ws.Workshops[:0]
+		for _, wi := range ws.Workshops {
+			removed := false
+			for _, n := range list {
+				if ns, _ := n.(string); ns == wi.Name {
+					removed = true
+				}
+			}
+			if !removed {
+				kept = append(kept, wi)
+			}
+		}
+		ws.Workshops = kept
+		return
+	}
+	status := ""
+	switch action {
+	case "stop":
+		status = "Stopped"
+	case "start", "launch":
+		status = "Running"
+	default:
+		return
+	}
 	for _, wi := range ws.Workshops {
 		for _, n := range list {
 			if ns, _ := n.(string); ns == wi.Name {
