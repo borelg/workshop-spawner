@@ -39,7 +39,7 @@ type Server struct {
 	Jobs   *JobManager
 	// LaunchTerminal opens a terminal in a project folder; tests replace it
 	// so they never spawn a real emulator on the developer's desktop.
-	LaunchTerminal func(uid, gid int, groups []uint32, dir string) error
+	LaunchTerminal func(uid, gid int, groups []uint32, dir, workshop string) error
 	logger         atomic.Pointer[slog.Logger]
 	csrf           string
 	pages          map[string]*template.Template

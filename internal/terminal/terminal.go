@@ -206,11 +206,13 @@ func lookup(env []string, name string) string {
 	return ""
 }
 
-func Launch(uid, gid int, groups []uint32, dir string) error {
-	return launch("/proc", uid, gid, groups, dir)
+// Launch opens a terminal in dir running a shell in the named workshop (a
+// project folder can hold several workshops, so the name is always passed).
+func Launch(uid, gid int, groups []uint32, dir, workshop string) error {
+	return launch("/proc", uid, gid, groups, dir, workshop)
 }
 
-func launch(procRoot string, uid, gid int, groups []uint32, dir string) error {
+func launch(procRoot string, uid, gid int, groups []uint32, dir, workshop string) error {
 	if _, err := os.Stat(dir); err != nil {
 		return fmt.Errorf("project folder not accessible: %w", err)
 	}
@@ -220,7 +222,7 @@ func launch(procRoot string, uid, gid int, groups []uint32, dir string) error {
 	}
 	env = sanitizeEnv(env)
 	env = ensurePath(env, "/snap/bin")
-	shellCmd := "workshop shell; exec bash"
+	shellCmd := "workshop shell " + shellQuote(workshop) + "; exec bash"
 	for _, t := range terminals {
 		bin := lookup(env, t.bin)
 		if bin == "" {

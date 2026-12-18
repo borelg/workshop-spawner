@@ -135,7 +135,7 @@ func TestLaunchWithFakeTerminal(t *testing.T) {
 	env := fmt.Sprintf("DISPLAY=:0\x00PATH=%s\x00HOME=%s\x00", binDir, os.Getenv("HOME"))
 	root := fakeProc(t, os.Getuid(), env)
 	dir := t.TempDir()
-	if err := launch(root, os.Getuid(), os.Getgid(), nil, dir); err != nil {
+	if err := launch(root, os.Getuid(), os.Getgid(), nil, dir, "dev"); err != nil {
 		t.Fatal(err)
 	}
 	deadline := 50
@@ -153,15 +153,15 @@ func TestLaunchWithFakeTerminal(t *testing.T) {
 	if !strings.Contains(got, dir) {
 		t.Fatalf("terminal did not run in project dir: %q", got)
 	}
-	if !strings.Contains(got, "workshop shell") {
-		t.Fatalf("terminal did not run workshop shell: %q", got)
+	if !strings.Contains(got, "workshop shell 'dev'; exec bash") {
+		t.Fatalf("terminal did not run workshop shell for the named workshop: %q", got)
 	}
 }
 
 func TestLaunchNoTerminal(t *testing.T) {
 	env := "DISPLAY=:0\x00PATH=/nonexistent\x00"
 	root := fakeProc(t, os.Getuid(), env)
-	if err := launch(root, os.Getuid(), os.Getgid(), nil, t.TempDir()); err == nil {
+	if err := launch(root, os.Getuid(), os.Getgid(), nil, t.TempDir(), "dev"); err == nil {
 		t.Fatal("expected no-terminal error")
 	}
 }
@@ -213,5 +213,33 @@ func TestXtermArgsHostileDirDoesNotExecute(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLaunchQuotesWorkshopName(t *testing.T) {
+	binDir := t.TempDir()
+	outFile := filepath.Join(t.TempDir(), "args.txt")
+	marker := filepath.Join(t.TempDir(), "marker")
+	script := fmt.Sprintf("#!/bin/sh\necho \"$@\" > %q\n", outFile)
+	if err := os.WriteFile(filepath.Join(binDir, "xterm"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := fmt.Sprintf("DISPLAY=:0\x00PATH=%s\x00HOME=%s\x00", binDir, os.Getenv("HOME"))
+	root := fakeProc(t, os.Getuid(), env)
+	name := "x'; touch " + marker + "; '"
+	if err := launch(root, os.Getuid(), os.Getgid(), nil, t.TempDir(), name); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	for i := 0; i < 50 && got == ""; i++ {
+		data, _ := os.ReadFile(outFile)
+		got = string(data)
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(got, "workshop shell "+shellQuote(name)+"; exec bash") {
+		t.Fatalf("workshop name not passed shell-quoted: %q", got)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("hostile workshop name executed")
 	}
 }

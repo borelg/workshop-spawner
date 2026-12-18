@@ -184,7 +184,7 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.LaunchTerminal = func(uid, gid int, groups []uint32, dir string) error {
+	srv.LaunchTerminal = func(uid, gid int, groups []uint32, dir, workshop string) error {
 		return fmt.Errorf("no session found for uid %d (test env is headless)", uid)
 	}
 	hs := httptest.NewUnstartedServer(srv.Handler())
