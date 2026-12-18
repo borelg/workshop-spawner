@@ -287,6 +287,7 @@ function ocCell(e) {
 function gitCell(e) {
   if (e.git && e.git.ok) return `<span class="chip mono">${esc(e.git.branch)}${e.git.dirty ? " *" : ""}</span>`;
   if (e.git && e.git.error) return `<span class="badge warn" title="${esc(e.git.error)}">git?</span>`;
+  if (e.git && e.git.notRepo) return `<span class="muted" title="Not a git repository">—</span>`;
   return "—";
 }
 
@@ -1024,6 +1025,8 @@ pages.detail = () => {
       kv.push(["Git branch", e.git.branch + (e.git.dirty ? " (dirty)" : " (clean)")], ["Git remote", e.git.remote || "—"]);
     } else if (e.git && e.git.error) {
       kv.push(["Git", "unavailable: " + e.git.error]);
+    } else if (e.git && e.git.notRepo) {
+      kv.push(["Git", "not a git repository"]);
     }
     if (e.notes && e.notes.length) {
       kv.push(["Notes", e.notes.join(" · ")]);

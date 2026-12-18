@@ -152,10 +152,10 @@ func TestGitInfoDeadlineCap(t *testing.T) {
 	}
 }
 
-func TestGitNonRepoError(t *testing.T) {
+func TestGitNonRepoIsNotAnError(t *testing.T) {
 	info := NewGit(0, os.Geteuid(), os.Getegid()).Info(context.Background(), t.TempDir())
-	if info.OK || !strings.Contains(info.Error, "not a git repository") {
-		t.Fatalf("expected non-repo error reason, got %+v", info)
+	if info.OK || !info.NotRepo || info.Error != "" {
+		t.Fatalf("a plain folder is not a git failure, got %+v", info)
 	}
 }
 

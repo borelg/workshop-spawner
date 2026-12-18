@@ -204,8 +204,8 @@ func TestGitNotARepo(t *testing.T) {
 	agg := inventory.New(c, enrich.NewGit(0, os.Geteuid(), os.Getegid()), nil, nil, true, false)
 	agg.Refresh(context.Background())
 	g := agg.Snapshot().Entries[0].Git
-	if g == nil || g.OK || g.Error == "" {
-		t.Fatalf("expected git error surfaced, got %+v", g)
+	if g == nil || g.OK || !g.NotRepo || g.Error != "" {
+		t.Fatalf("a plain folder must read notRepo, not a git error: %+v", g)
 	}
 }
 

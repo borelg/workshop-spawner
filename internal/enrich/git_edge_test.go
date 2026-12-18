@@ -322,8 +322,8 @@ func TestGitEdgeNormalAndBadges(t *testing.T) {
 		t.Fatalf("untracked file must mark dirty: %+v", info)
 	}
 
-	if info = g.Info(context.Background(), t.TempDir()); info.OK || !strings.Contains(info.Error, "not a git repository") {
-		t.Fatalf("non-repo badge reason: %+v", info)
+	if info = g.Info(context.Background(), t.TempDir()); info.OK || !info.NotRepo || info.Error != "" {
+		t.Fatalf("non-repo folder must read notRepo without an error: %+v", info)
 	}
 	if info = g.Info(context.Background(), filepath.Join(t.TempDir(), "does-not-exist")); info.OK || info.Error == "" {
 		t.Fatalf("missing path must fail closed: %+v", info)

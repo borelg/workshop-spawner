@@ -46,8 +46,9 @@ folders. A cloned repository can contain configuration that executes code.
 - **Symlink-safe writes.** Every write root makes into a user directory (spawned
   `workshop.yaml`, squad files, the central config) goes through `fsafe`: each path
   component is opened relative to its parent with `O_NOFOLLOW`, symlinks anywhere in the
-  path are refused, and files are chowned to you. This closes swap races between check and
-  write. Tests: `fsafe/*_test.go`.
+  path are refused, the target must be a regular file with a single link (a planted
+  hardlink or FIFO is refused before anything is truncated), and files are chowned to you.
+  This closes swap races between check and write. Tests: `fsafe/*_test.go`.
 - **Squad uninstall is confined.** Manifest keys must be relative paths without `..`, and
   directory cleanup never climbs above the project's `.opencode/`. A planted manifest
   entry like `../../etc/x` deletes nothing. Tests: `squad/*_test.go`.

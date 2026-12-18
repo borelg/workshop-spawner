@@ -16,7 +16,10 @@ type GitInfo struct {
 	Remote string `json:"remote,omitempty"`
 	Dirty  bool   `json:"dirty"`
 	OK     bool   `json:"ok"`
-	Error  string `json:"error,omitempty"`
+	// NotRepo marks a project folder that simply is not a git repository:
+	// a normal state, not a failure, so it carries no Error.
+	NotRepo bool   `json:"notRepo,omitempty"`
+	Error   string `json:"error,omitempty"`
 }
 
 type Git struct {
@@ -112,7 +115,13 @@ func (g *Git) Info(ctx context.Context, path string) GitInfo {
 	info := GitInfo{}
 	branch, err := g.run(ctx, path, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
-		info.Error = errReason(err)
+		reason := errReason(err)
+		if strings.Contains(reason, "not a git repository") {
+			info.NotRepo = true
+			g.store(path, info)
+			return info
+		}
+		info.Error = reason
 		g.mu.Lock()
 		if !g.warned[path] {
 			g.warned[path] = true
