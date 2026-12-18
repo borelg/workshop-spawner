@@ -31,6 +31,8 @@ type testEnv struct {
 	cfg    config.Config
 	csrf   string
 	lxd    *fakeLXD
+	srv    *server.Server
+	agg    *inventory.Aggregator
 }
 
 type fakeLXD struct {
@@ -189,7 +191,7 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 	hs.Listener = ln
 	hs.Start()
 	t.Cleanup(hs.Close)
-	env := &testEnv{http: hs, fd: fd, client: client, cfg: cfg, lxd: fl}
+	env := &testEnv{http: hs, fd: fd, client: client, cfg: cfg, lxd: fl, srv: srv, agg: agg}
 	req, _ := http.NewRequest("GET", hs.URL+"/", nil)
 	if cfg.AuthToken != "" {
 		req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)

@@ -1,6 +1,6 @@
 name: workshop-spawner
 base: core24
-version: '0.1.0'
+adopt-info: workshop-spawner
 summary: Web dashboard to inventory, spawn and control Workshop environments
 description: |
   Workshop Spawner gives you a single localhost web UI for every Canonical
@@ -19,6 +19,10 @@ license: GPL-3.0
 grade: devel
 confinement: classic
 
+platforms:
+  amd64:
+  arm64:
+
 apps:
   workshop-spawner:
     command: bin/workshop-spawner
@@ -33,9 +37,14 @@ parts:
     source: .
     build-snaps:
       - go/1.27/stable
+    build-packages:
+      - git
     build-environment:
       - CGO_ENABLED: "0"
     override-build: |
+      # Version from git: the nearest tag, else the commit (e.g. 0.2.0-3-gabc1234).
+      VERSION="$(git -C "$CRAFT_PART_SRC" describe --tags --always --dirty 2>/dev/null || echo 0.0.0+unknown)"
+      craftctl set version="$VERSION"
       go build -trimpath \
-        -ldflags "-s -w -X main.version=$SNAPCRAFT_PROJECT_VERSION" \
-        -o "$SNAPCRAFT_PART_INSTALL/bin/workshop-spawner" .
+        -ldflags "-s -w -X main.version=$VERSION" \
+        -o "$CRAFT_PART_INSTALL/bin/workshop-spawner" .

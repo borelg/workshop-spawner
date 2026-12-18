@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -23,11 +24,21 @@ import (
 var version = "0.1.0"
 
 func main() {
-	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
-	log.SetPrefix("workshop-spawner: ")
 	cmd := "serve"
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]
+	}
+	if cmd == "serve" || cmd == "wsd-proxy" {
+		// Daemon output goes to the journal as JSON; the std log package
+		// routes through it too. WS_LOG_LEVEL=debug shows UI poll requests.
+		level := slog.LevelInfo
+		if strings.EqualFold(os.Getenv("WS_LOG_LEVEL"), "debug") {
+			level = slog.LevelDebug
+		}
+		slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	} else {
+		log.SetFlags(0)
+		log.SetPrefix("workshop-spawner: ")
 	}
 	switch cmd {
 	case "serve":

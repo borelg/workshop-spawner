@@ -11,10 +11,12 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"workshop-spawner/internal/config"
@@ -38,6 +40,7 @@ type Server struct {
 	// LaunchTerminal opens a terminal in a project folder; tests replace it
 	// so they never spawn a real emulator on the developer's desktop.
 	LaunchTerminal func(uid, gid int, groups []uint32, dir string) error
+	logger         atomic.Pointer[slog.Logger]
 	csrf           string
 	pages          map[string]*template.Template
 }
@@ -79,9 +82,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /spawn", s.page("spawn"))
 	mux.HandleFunc("GET /config", s.page("config"))
 	mux.HandleFunc("GET /settings", s.page("settings"))
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte("ok"))
-	})
+	mux.HandleFunc("GET /healthz", s.healthz)
 
 	mux.HandleFunc("GET /api/snapshot", s.apiSnapshot)
 	mux.HandleFunc("POST /api/refresh", s.apiRefresh)
@@ -111,7 +112,70 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", s.apiGetSettings)
 	mux.HandleFunc("PUT /api/settings", s.apiPutSettings)
 
-	return s.secure(mux)
+	return s.logRequests(s.secure(mux))
+}
+
+// SetLogger replaces the request logger (default: slog.Default()).
+func (s *Server) SetLogger(l *slog.Logger) { s.logger.Store(l) }
+
+func (s *Server) log() *slog.Logger {
+	if l := s.logger.Load(); l != nil {
+		return l
+	}
+	return slog.Default()
+}
+
+// healthz reports the last inventory snapshot's view of workshopd and LXD
+// (cheap: it never calls either daemon): 200 "ok", or "starting" before the
+// first refresh; 503 "degraded" when an enabled backend failed its last refresh.
+func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	snap := s.Agg.Snapshot()
+	wsdOK := snap.DaemonError == ""
+	lxdOK := s.Cfg.LXDEnabled && snap.LXDError == ""
+	status, code := "ok", http.StatusOK
+	switch {
+	case snap.TakenAt.IsZero():
+		// alive, but no refresh has completed yet: backends are unknown
+		status, wsdOK, lxdOK = "starting", false, false
+	case !wsdOK || (s.Cfg.LXDEnabled && !lxdOK):
+		status, code = "degraded", http.StatusServiceUnavailable
+	}
+	writeJSON(w, code, map[string]any{
+		"status": status, "workshopd": wsdOK, "lxd": lxdOK, "lxdEnabled": s.Cfg.LXDEnabled,
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// logRequests writes one line per request: method, path (never the query
+// string or headers, so no tokens), status and duration. Mutations and
+// failures log at Info; routine successful reads (UI polling) at Debug.
+func (s *Server) logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		level := slog.LevelDebug
+		if r.Method != http.MethodGet || rec.status >= 400 {
+			level = slog.LevelInfo
+		}
+		s.log().LogAttrs(r.Context(), level, "request",
+			slog.String("method", r.Method),
+			slog.String("path", r.URL.Path),
+			slog.Int("status", rec.status),
+			slog.Int64("ms", time.Since(start).Milliseconds()),
+		)
+	})
 }
 
 func (s *Server) secure(next http.Handler) http.Handler {
