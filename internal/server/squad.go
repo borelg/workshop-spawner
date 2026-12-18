@@ -90,10 +90,7 @@ func (s *Server) apiSquadInstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, err.Error())
 		return
 	}
-	steps := make([]string, len(targets))
-	for i, t := range targets {
-		steps[i] = t.name
-	}
+	steps := stepLabels(targets, func(t squadTarget) (string, string) { return t.name, t.path })
 	job := s.Jobs.New("install-squad", steps)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.Jobs.RegisterCancel(job.ID, cancel)
@@ -101,20 +98,20 @@ func (s *Server) apiSquadInstall(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(ctx, time.Duration(len(targets))*2*time.Minute)
 		defer cancel()
 		var firstErr error
-		for _, t := range targets {
+		for i, t := range targets {
 			if ctx.Err() != nil {
 				break
 			}
-			s.Jobs.Step(job.ID, t.name, "running", "")
+			s.Jobs.Step(job.ID, steps[i], "running", "")
 			detail, err := s.installSquad(ctx, t.pid, t.name, t.path, t.running)
 			if err != nil {
-				s.Jobs.Step(job.ID, t.name, "error", err.Error())
+				s.Jobs.Step(job.ID, steps[i], "error", err.Error())
 				if firstErr == nil {
-					firstErr = fmt.Errorf("%s: %w", t.name, err)
+					firstErr = fmt.Errorf("%s: %w", steps[i], err)
 				}
 				continue
 			}
-			s.Jobs.Step(job.ID, t.name, "done", detail)
+			s.Jobs.Step(job.ID, steps[i], "done", detail)
 		}
 		if firstErr == nil {
 			firstErr = ctx.Err()
@@ -139,26 +136,23 @@ func (s *Server) apiSquadUninstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, err.Error())
 		return
 	}
-	steps := make([]string, len(targets))
-	for i, t := range targets {
-		steps[i] = t.name
-	}
+	steps := stepLabels(targets, func(t squadTarget) (string, string) { return t.name, t.path })
 	job := s.Jobs.New("uninstall-squad", steps)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.Jobs.RegisterCancel(job.ID, cancel)
 	go func() {
 		defer cancel()
 		var firstErr error
-		for _, t := range targets {
+		for i, t := range targets {
 			if ctx.Err() != nil {
 				break
 			}
-			s.Jobs.Step(job.ID, t.name, "running", "")
+			s.Jobs.Step(job.ID, steps[i], "running", "")
 			res, err := squad.Uninstall(t.path)
 			if err != nil {
-				s.Jobs.Step(job.ID, t.name, "error", err.Error())
+				s.Jobs.Step(job.ID, steps[i], "error", err.Error())
 				if firstErr == nil {
-					firstErr = fmt.Errorf("%s: %w", t.name, err)
+					firstErr = fmt.Errorf("%s: %w", steps[i], err)
 				}
 				continue
 			}
@@ -166,7 +160,7 @@ func (s *Server) apiSquadUninstall(w http.ResponseWriter, r *http.Request) {
 			if len(res.Kept) > 0 {
 				detail += fmt.Sprintf(", kept %d modified", len(res.Kept))
 			}
-			s.Jobs.Step(job.ID, t.name, "done", detail)
+			s.Jobs.Step(job.ID, steps[i], "done", detail)
 		}
 		if firstErr == nil {
 			firstErr = ctx.Err()

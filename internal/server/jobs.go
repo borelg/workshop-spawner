@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
@@ -93,6 +94,32 @@ func (m *JobManager) pruneLocked(now time.Time) []context.CancelFunc {
 		delete(m.cancels, oldest)
 	}
 	return orphans
+}
+
+// stepLabels names one job step per target. Step updates are keyed by name,
+// so labels must be unique: a workshop name alone when it is unique, else
+// qualified by its project folder (and a counter as a last resort).
+func stepLabels[T any](targets []T, key func(T) (name, path string)) []string {
+	count := map[string]int{}
+	for _, t := range targets {
+		n, _ := key(t)
+		count[n]++
+	}
+	labels := make([]string, len(targets))
+	used := map[string]bool{}
+	for i, t := range targets {
+		n, path := key(t)
+		label := n
+		if count[n] > 1 {
+			label = n + " (" + filepath.Base(path) + ")"
+		}
+		for k := 2; used[label]; k++ {
+			label = n + " (" + filepath.Base(path) + " " + strconv.Itoa(k) + ")"
+		}
+		used[label] = true
+		labels[i] = label
+	}
+	return labels
 }
 
 func (m *JobManager) List() []Job {

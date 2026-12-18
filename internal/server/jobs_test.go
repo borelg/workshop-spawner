@@ -349,3 +349,16 @@ func TestJobPruneHardCap(t *testing.T) {
 		t.Fatal("oldest job not evicted at hard cap")
 	}
 }
+
+func TestStepLabelsUnique(t *testing.T) {
+	type tg struct{ name, path string }
+	got := stepLabels([]tg{
+		{"dev", "/home/u/a/app"}, {"web", "/home/u/web"}, {"dev", "/home/u/b/app"}, {"dev", "/home/u/api"},
+	}, func(t tg) (string, string) { return t.name, t.path })
+	want := []string{"dev (app)", "web", "dev (app 2)", "dev (api)"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("labels = %q, want %q", got, want)
+		}
+	}
+}

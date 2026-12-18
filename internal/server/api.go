@@ -76,7 +76,7 @@ func (s *Server) apiTerminal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workshop not found in inventory")
 		return
 	}
-	if err := s.LaunchTerminal(s.Cfg.UID, s.Cfg.GID, s.Cfg.Groups, entry.ProjectPath); err != nil {
+	if err := s.LaunchTerminal(s.Cfg.UID, s.Cfg.GID, s.Cfg.Groups, entry.ProjectPath, entry.Name); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -391,8 +391,8 @@ func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type target struct {
-		pid, name string
-		running   bool
+		pid, name, path string
+		running         bool
 	}
 	var targets []target
 	if len(body.Targets) > 0 {
@@ -403,13 +403,13 @@ func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, e := range entries {
 			if e.Launched && e.HasSdk("opencode") {
-				targets = append(targets, target{e.ProjectID, e.Name, e.Running})
+				targets = append(targets, target{e.ProjectID, e.Name, e.ProjectPath, e.Running})
 			}
 		}
 	} else if body.All {
 		for _, e := range s.Agg.Snapshot().Entries {
 			if e.Launched && e.HasSdk("opencode") {
-				targets = append(targets, target{e.ProjectID, e.Name, e.Running})
+				targets = append(targets, target{e.ProjectID, e.Name, e.ProjectPath, e.Running})
 			}
 		}
 	} else {
@@ -422,16 +422,13 @@ func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "workshop not found in inventory")
 			return
 		}
-		targets = append(targets, target{e.ProjectID, e.Name, e.Running})
+		targets = append(targets, target{e.ProjectID, e.Name, e.ProjectPath, e.Running})
 	}
 	if len(targets) == 0 {
 		writeError(w, http.StatusBadRequest, "no workshops with the opencode SDK found")
 		return
 	}
-	steps := make([]string, len(targets))
-	for i, t := range targets {
-		steps[i] = t.name
-	}
+	steps := stepLabels(targets, func(t target) (string, string) { return t.name, t.path })
 	job := s.Jobs.New("apply-config", steps)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.Jobs.RegisterCancel(job.ID, cancel)
@@ -439,19 +436,19 @@ func (s *Server) apiApplyOCConfig(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(ctx, time.Duration(len(targets))*5*time.Minute)
 		defer cancel()
 		var firstErr error
-		for _, t := range targets {
+		for i, t := range targets {
 			if ctx.Err() != nil {
 				break
 			}
-			s.Jobs.Step(job.ID, t.name, "running", "stop → remount → start")
+			s.Jobs.Step(job.ID, steps[i], "running", "stop → remount → start")
 			if err := s.OC.ApplyConfig(ctx, t.pid, t.name, t.running); err != nil {
-				s.Jobs.Step(job.ID, t.name, "error", err.Error())
+				s.Jobs.Step(job.ID, steps[i], "error", err.Error())
 				if firstErr == nil {
-					firstErr = fmt.Errorf("%s: %w", t.name, err)
+					firstErr = fmt.Errorf("%s: %w", steps[i], err)
 				}
 				continue
 			}
-			s.Jobs.Step(job.ID, t.name, "done", "central config mounted")
+			s.Jobs.Step(job.ID, steps[i], "done", "central config mounted")
 		}
 		if firstErr == nil {
 			firstErr = ctx.Err()
@@ -472,7 +469,7 @@ func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	type target struct{ pid, name string }
+	type target struct{ pid, name, path string }
 	var targets []target
 	if len(body.Targets) > 0 {
 		entries, err := s.resolveTargets(body.Targets)
@@ -482,13 +479,13 @@ func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, e := range entries {
 			if e.Launched && e.HasSdk("opencode") && e.Running {
-				targets = append(targets, target{e.ProjectID, e.Name})
+				targets = append(targets, target{e.ProjectID, e.Name, e.ProjectPath})
 			}
 		}
 	} else if body.All {
 		for _, e := range s.Agg.Snapshot().Entries {
 			if e.Launched && e.HasSdk("opencode") && e.Running {
-				targets = append(targets, target{e.ProjectID, e.Name})
+				targets = append(targets, target{e.ProjectID, e.Name, e.ProjectPath})
 			}
 		}
 	} else {
@@ -501,16 +498,13 @@ func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "workshop not found in inventory")
 			return
 		}
-		targets = append(targets, target{e.ProjectID, e.Name})
+		targets = append(targets, target{e.ProjectID, e.Name, e.ProjectPath})
 	}
 	if len(targets) == 0 {
 		writeError(w, http.StatusBadRequest, "no running workshops with the opencode SDK found")
 		return
 	}
-	steps := make([]string, len(targets))
-	for i, t := range targets {
-		steps[i] = t.name
-	}
+	steps := stepLabels(targets, func(t target) (string, string) { return t.name, t.path })
 	job := s.Jobs.New("upgrade-opencode", steps)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.Jobs.RegisterCancel(job.ID, cancel)
@@ -518,25 +512,25 @@ func (s *Server) apiUpgradeOpencode(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(ctx, time.Duration(len(targets))*12*time.Minute)
 		defer cancel()
 		var firstErr error
-		for _, t := range targets {
+		for i, t := range targets {
 			if ctx.Err() != nil {
 				break
 			}
-			s.Jobs.Step(job.ID, t.name, "running", "")
+			s.Jobs.Step(job.ID, steps[i], "running", "")
 			res, err := s.OC.Upgrade(ctx, t.pid, t.name)
 			if err != nil {
 				detail := err.Error()
 				if res != nil && res.Stderr != "" {
 					detail = res.Stderr
 				}
-				s.Jobs.Step(job.ID, t.name, "error", detail)
+				s.Jobs.Step(job.ID, steps[i], "error", detail)
 				if firstErr == nil {
-					firstErr = fmt.Errorf("%s: %s", t.name, detail)
+					firstErr = fmt.Errorf("%s: %s", steps[i], detail)
 				}
 				continue
 			}
 			version, _ := s.OC.InstalledVersion(ctx, t.pid, t.name)
-			s.Jobs.Step(job.ID, t.name, "done", version)
+			s.Jobs.Step(job.ID, steps[i], "done", version)
 		}
 		if firstErr == nil {
 			firstErr = ctx.Err()
